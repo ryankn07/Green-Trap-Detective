@@ -103,7 +103,7 @@ class FileRoomStore {
 
 function serializeState(state) {
   if (!state) return null;
-  if (isCanonicalProjects(state.projects)) {
+  if (process.env.GAME_COMPACT_SNAPSHOTS !== '0' && isCanonicalProjects(state.projects)) {
     const { projects: _projects, ...compact } = state;
     return compact;
   }

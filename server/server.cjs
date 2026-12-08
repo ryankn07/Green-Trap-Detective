@@ -132,7 +132,7 @@ function cloneStateFast(state) {
     inspections,
     history: state.history.slice(),
     outcome: state.outcome ? { ...state.outcome } : null,
-    discussionSkipVotes: state.discussionSkipVotes ? state.discussionSkipVotes.slice() : []
+    ...(state.discussionSkipVotes ? { discussionSkipVotes: state.discussionSkipVotes.slice() } : {})
   };
 }
 
@@ -285,7 +285,7 @@ const localCoordinator = !remote ? new DurableCoordinator({
 
 const transaction = fn => {
   if (remote) return coordinator.run(fn);
-  if (manager.store instanceof FileRoomStore) return localCoordinator.run(fn);
+  if (batchingLocal || manager.store instanceof FileRoomStore) return localCoordinator.run(fn);
   return Promise.resolve().then(fn);
 };
 

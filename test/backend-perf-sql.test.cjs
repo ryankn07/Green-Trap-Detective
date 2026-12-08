@@ -3,7 +3,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
-const { randomUUID } = require('node:crypto');
+const { randomUUID, createHash } = require('node:crypto');
 
 test('20261208 migration maintains admission metadata, monotonic presence touch, conditional read, conflict record and strict privileges', { skip: !process.env.PGLITE_MODULE_PATH }, async () => {
   const { PGlite } = require(process.env.PGLITE_MODULE_PATH);
@@ -19,7 +19,8 @@ test('20261208 migration maintains admission metadata, monotonic presence touch,
 
     const source = 'a'.repeat(64);
     const otherSource = 'b'.repeat(64);
-    const scope = 'c'.repeat(64);
+    const p1Secret = '1'.repeat(64);
+    const scope = createHash('sha256').update(p1Secret).digest('hex');
     const hash = 'd'.repeat(64);
 
     const commit = async (code, expectedVersion, payload, operation = 'write', requestId = null, src = source) => {
@@ -29,16 +30,19 @@ test('20261208 migration maintains admission metadata, monotonic presence touch,
       )).rows[0].result;
     };
 
-    const roomPayload = (code, players, phase = null, presence = { p1: 1000 }, deadline = null) => ({
+    const roomPayload = (code, players, phase = null, presence = { p1: 1000 }, deadline = null, extra = {}) => ({
       version: 1,
       rooms: [{
         code,
         admissionSource: source,
-        players,
+        players: players.map(p => (p.id === 'p1' && !p.secret ? { ...p, secret: p1Secret } : p)),
         deadline,
+        revision: extra.revision ?? 1,
+        ...(extra.social ? { social: extra.social } : {}),
         state: phase ? { phase } : null
       }],
       presence,
+      ...(extra.online ? { online: extra.online } : {}),
       completionProtocol: 1
     });
 
@@ -68,7 +72,7 @@ test('20261208 migration maintains admission metadata, monotonic presence touch,
     const staleCommitPayload = roomPayload('AAAAAA', [
       { id: 'p1', admissionSource: source },
       { id: 'p3', admissionSource: otherSource }
-    ], 'DEBATE', { p1: 2000, p3: 5100 }, Date.now() + 60000);
+    ], 'DEBATE', { p1: 2000, p3: 5100 }, Date.now() + 60000, { revision: 4, online: { p1: false, p3: false } });
     // Simulate p2 removed -> omitted from presence
     const committed = await commit('AAAAAA', 1, staleCommitPayload, 'join', randomUUID(), otherSource);
     assert.ok(committed.receipt);
@@ -96,6 +100,7 @@ test('20261208 migration maintains admission metadata, monotonic presence touch,
     assert.equal(condHit.allowed, true);
     assert.equal(condHit.unchanged, true);
     assert.equal(condHit.version, 2);
+    assert.equal(condHit.revision, 4);
     assert.equal(condHit.record, undefined);
 
     const condMissVersion = (await db.query(
@@ -107,7 +112,7 @@ test('20261208 migration maintains admission metadata, monotonic presence touch,
     assert.equal(condMissVersion.record.version, 2);
 
     // Expired deadline forces full read even when version matches
-    const expiredPayload = roomPayload('AAAAAA', [{ id: 'p1', admissionSource: source }], 'DEBATE', { p1: 5000 }, 1000);
+    const expiredPayload = roomPayload('AAAAAA', [{ id: 'p1', admissionSource: source }], 'DEBATE', { p1: 5000 }, 1000, { online: { p1: false } });
     await commit('AAAAAA', 2, expiredPayload, 'write');
     const condExpiredDeadline = (await db.query(
       'select public.game_trial_read_if_changed($1,$2,$3,$4,$5,$6,$7) as r',
@@ -145,6 +150,123 @@ test('20261208 migration maintains admission metadata, monotonic presence touch,
         const svc = (await db.query('select has_function_privilege(\'service_role\', $1, \'EXECUTE\') as ok', [fn])).rows[0].ok;
         assert.equal(svc, true, `service_role must execute ${fn}`);
       }
+    }
+  } finally {
+    await db.close();
+  }
+});
+
+test('20261208 audit hardening: scope check, presence/social parity, concurrent presence/online race, and all 6 RPC privileges', { skip: !process.env.PGLITE_MODULE_PATH }, async () => {
+  const { PGlite } = require(process.env.PGLITE_MODULE_PATH);
+  const db = new PGlite();
+  try {
+    await db.exec('create role anon; create role authenticated; create role service_role;');
+    const dir = path.join(__dirname, '../supabase/migrations');
+    for (const file of fs.readdirSync(dir).filter(f => f.endsWith('.sql')).sort()) {
+      await db.exec(fs.readFileSync(path.join(dir, file), 'utf8'));
+    }
+
+    const sha = v => createHash('sha256').update(v).digest('hex');
+    const source = 'a'.repeat(64);
+    const p1Secret = '1'.repeat(64);
+    const p2Secret = '2'.repeat(64);
+    const kickedSecret = '3'.repeat(64);
+    const p1Scope = sha(p1Secret);
+    const kickedScope = sha(kickedSecret);
+    const forgedScope = 'f'.repeat(64);
+
+    const dbNow = Number((await db.query("select floor(extract(epoch from clock_timestamp()) * 1000)::bigint as now")).rows[0].now);
+    const commit = async (code, expectedVersion, payload, operation = 'write') => (await db.query(
+      'select public.game_trial_commit($1,$2,$3,$4,$5,$6,$7,$8,$9) as result',
+      [code, expectedVersion, payload, p1Scope, null, null, null, source, operation]
+    )).rows[0].result;
+
+    const readIf = async (code, scopeHash, knownVersion) => (await db.query(
+      'select public.game_trial_read_if_changed($1,$2,$3,$4,$5,$6,$7) as r',
+      [code, scopeHash, null, source, 'api', 'state', knownVersion]
+    )).rows[0].r;
+
+    const basePlayers = [
+      { id: 'p1', admissionSource: source, secret: p1Secret },
+      { id: 'p2', admissionSource: source, secret: p2Secret },
+      { id: 'p3', admissionSource: source, secret: kickedSecret, removed: true }
+    ];
+
+    // Lobby with recent social reaction must NOT return unchanged=true
+    const lobbyReact = {
+      version: 1,
+      rooms: [{ code: 'AUDIT2', admissionSource: source, players: basePlayers, deadline: null, revision: 7, social: { events: [{ id: 'e1', at: dbNow }], last: {} }, state: null }],
+      presence: { p1: dbNow, p2: dbNow },
+      online: { p1: true, p2: true },
+      completionProtocol: 1
+    };
+    assert.equal((await commit('AUDIT2', 0, lobbyReact, 'create')).committed, true);
+    const reactRead = await readIf('AUDIT2', p1Scope, 1);
+    assert.equal(reactRead.unchanged, undefined, 'recent lobby reaction breaks 304 fast-path');
+    assert.equal(reactRead.record.version, 1);
+
+    // Clear social -> forged/kicked scopes still denied fast-path; valid active member hits unchanged=true with revision
+    const cleanDebate = {
+      version: 1,
+      rooms: [{ code: 'AUDIT2', admissionSource: source, players: basePlayers, deadline: dbNow + 60000, revision: 9, state: { phase: 'DEBATE' } }],
+      presence: { p1: dbNow, p2: dbNow },
+      online: { p1: true, p2: true },
+      completionProtocol: 1
+    };
+    assert.equal((await commit('AUDIT2', 1, cleanDebate, 'write')).committed, true);
+    assert.equal((await readIf('AUDIT2', p1Scope, 2)).unchanged, true);
+    assert.equal((await readIf('AUDIT2', p1Scope, 2)).revision, 9);
+    assert.equal((await readIf('AUDIT2', forgedScope, 2)).unchanged, undefined, 'forged scope must not get 304');
+    assert.equal((await readIf('AUDIT2', kickedScope, 2)).unchanged, undefined, 'removed player scope must not get 304');
+
+    // Peer silent >45s (presence <= now - 45000 while online=true) breaks unchanged=true
+    const silentPeerPayload = {
+      version: 1,
+      rooms: [{ code: 'AUDIT3', admissionSource: source, players: basePlayers, deadline: dbNow + 60000, revision: 10, state: { phase: 'DEBATE' } }],
+      presence: { p1: dbNow, p2: dbNow - 50000 },
+      online: { p1: true, p2: true },
+      completionProtocol: 1
+    };
+    assert.equal((await commit('AUDIT3', 0, silentPeerPayload, 'create')).committed, true);
+    const silentRead = await readIf('AUDIT3', p1Scope, 1);
+    assert.equal(silentRead.unchanged, undefined, 'silent peer presence drift must break 304');
+
+    // Concurrent touch_presence + stale commit upgrades online[player]=true too, while concurrent kick omits removed player
+    assert.deepEqual((await db.query("select public.game_trial_touch_presence('AUDIT3', 'p2', $1) as r", [dbNow + 5000])).rows[0].r, { updated: true });
+    const stalePayload = {
+      version: 1,
+      rooms: [{ code: 'AUDIT3', admissionSource: source, players: basePlayers, deadline: dbNow + 60000, revision: 11, state: { phase: 'DEBATE' } }],
+      presence: { p1: dbNow, p2: dbNow - 50000 },
+      online: { p1: true, p2: false },
+      completionProtocol: 1
+    };
+    assert.equal((await commit('AUDIT3', 1, stalePayload, 'write')).committed, true);
+    const afterRace = (await db.query("select payload->'presence' as presence, payload->'online' as online from green_trap_trial.rooms where code = 'AUDIT3'")).rows[0];
+    assert.equal(Number(afterRace.presence.p2), dbNow + 5000);
+    assert.equal(afterRace.online.p2, true, 'commit must keep online=true when touch_presence refreshed within PRESENCE_MS');
+    assert.equal(afterRace.presence.p3, undefined, 'removed player must stay omitted from presence');
+
+    // Full RLS + privilege check across all 4 internal tables and all 6 public RPCs
+    for (const tbl of ['green_trap_trial.rooms', 'green_trap_trial.receipts', 'green_trap_trial.rate_buckets', 'green_trap_trial.maintenance']) {
+      assert.equal((await db.query('select relrowsecurity from pg_class where oid = $1::regclass', [tbl])).rows[0].relrowsecurity, true, `${tbl} RLS must be enabled`);
+      for (const role of ['anon', 'authenticated']) {
+        for (const priv of ['SELECT', 'INSERT', 'UPDATE', 'DELETE']) {
+          assert.equal((await db.query('select has_table_privilege($1, $2, $3) as ok', [role, tbl, priv])).rows[0].ok, false, `${role} denied ${priv} on ${tbl}`);
+        }
+      }
+    }
+    for (const fn of [
+      'public.game_trial_limit(text,text)',
+      'public.game_trial_read(text,text,uuid)',
+      'public.game_trial_read_limited(text,text,uuid,text,text,text)',
+      'public.game_trial_read_if_changed(text,text,uuid,text,text,text,bigint)',
+      'public.game_trial_touch_presence(text,text,bigint)',
+      'public.game_trial_commit(text,bigint,jsonb,text,uuid,text,jsonb,text,text)'
+    ]) {
+      for (const role of ['anon', 'authenticated']) {
+        assert.equal((await db.query('select has_function_privilege($1, $2, \'EXECUTE\') as ok', [role, fn])).rows[0].ok, false, `${role} denied ${fn}`);
+      }
+      assert.equal((await db.query('select has_function_privilege(\'service_role\', $1, \'EXECUTE\') as ok', [fn])).rows[0].ok, true, `service_role granted ${fn}`);
     }
   } finally {
     await db.close();

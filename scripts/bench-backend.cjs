@@ -10,7 +10,10 @@ const path = require('node:path');
 const { randomUUID } = require('node:crypto');
 const { performance, monitorEventLoopDelay } = require('node:perf_hooks');
 
-const ROOT = path.resolve(__dirname, '..');
+const repoArgIdx = process.argv.indexOf('--repo');
+const ROOT = repoArgIdx !== -1 && process.argv[repoArgIdx + 1]
+  ? path.resolve(process.argv[repoArgIdx + 1])
+  : path.resolve(__dirname, '..');
 
 function resolvePglite() {
   const target = process.env.PGLITE_MODULE_PATH || '@electric-sql/pglite';
@@ -35,9 +38,9 @@ async function pool(items, concurrency, task) {
 }
 
 function measureMicroBenchmarks() {
-  const { RoomManager } = require('../server/rooms.cjs');
-  const { serializeRoom } = require('../server/room-store.cjs');
-  const { activePlayers } = require('../engine/dist/index.js');
+  const { RoomManager } = require(path.join(ROOT, 'server/rooms.cjs'));
+  const { serializeRoom } = require(path.join(ROOT, 'server/room-store.cjs'));
+  const { activePlayers } = require(path.join(ROOT, 'engine/dist/index.js'));
 
   function buildRoom(playerCount, roundsPlayed) {
     const manager = new RoomManager();
@@ -101,10 +104,10 @@ function measureMicroBenchmarks() {
 
   // Cold-start require cost for api/game.js
   const coldStartBegin = performance.now();
-  delete require.cache[require.resolve('../api/game.js')];
-  delete require.cache[require.resolve('../server/serverless-game.cjs')];
-  delete require.cache[require.resolve('../server/supabase-room-store.cjs')];
-  require('../api/game.js');
+  delete require.cache[require.resolve(path.join(ROOT, 'api/game.js'))];
+  delete require.cache[require.resolve(path.join(ROOT, 'server/serverless-game.cjs'))];
+  delete require.cache[require.resolve(path.join(ROOT, 'server/supabase-room-store.cjs'))];
+  require(path.join(ROOT, 'api/game.js'));
   const coldRequireMs = Number((performance.now() - coldStartBegin).toFixed(2));
 
   return {
@@ -254,7 +257,7 @@ async function runHttpScenario(name, { roomsCount, playersPerRoom, roundsToPlay,
     failedOps: {}
   };
   const store = new PgliteBenchStore(db, metrics, capabilities);
-  const { createServerlessHandler } = require('../server/serverless-game.cjs');
+  const { createServerlessHandler } = require(path.join(ROOT, 'server/serverless-game.cjs'));
   const handler = createServerlessHandler({ store });
   const server = http.createServer(handler);
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
@@ -471,6 +474,7 @@ async function runHttpScenario(name, { roomsCount, playersPerRoom, roundsToPlay,
   const s3 = await runHttpScenario('S3_3x12_multiroom', { roomsCount: 3, playersPerRoom: 12, roundsToPlay: 3, concurrency: 18, heartbeatPolls: 2 });
   const s4 = await runHttpScenario('S4_1x12_gzip_conditional', { roomsCount: 1, playersPerRoom: 12, roundsToPlay: 10, concurrency: 6, heartbeatPolls: 2, useGzip: true, useConditional: true });
   const report = {
+    repo: ROOT,
     timestamp: new Date().toISOString(),
     node: process.version,
     cpus: os.cpus().length,

@@ -79,8 +79,8 @@ function address(req) {
   // Only Vercel's deployed ingress may supply trusted forwarding headers.
   if (process.env.VERCEL === '1') {
     const direct =
-      extractClientIp(req.headers['x-real-ip']) ||
       extractClientIp(req.headers['x-vercel-forwarded-for']) ||
+      extractClientIp(req.headers['x-real-ip']) ||
       extractClientIp(req.headers['x-forwarded-for']);
     if (direct) return direct;
   }
@@ -149,22 +149,27 @@ function makeEtag(code, revision, version, seenBucket, scopeTag) {
 }
 
 function parseIfNoneMatch(headerValue, code, scopeTag, now) {
-  if (typeof headerValue !== 'string' || !headerValue) return { tag: null, knownVersion: null, lastHeartbeatAt: 0 };
+  const empty = { tag: null, knownVersion: null, knownRevision: null, lastHeartbeatAt: 0 };
+  if (typeof headerValue !== 'string' || !headerValue) return empty;
   for (const raw of headerValue.split(',')) {
     const candidate = raw.trim();
     const match = candidate.match(/^W\/"([A-Z2-9]{6})-(\d+)-(\d+)-(\d+)-([a-f0-9]{12})"$/);
     if (!match) continue;
     if (match[1] !== code || match[5] !== scopeTag) continue;
+    const revision = Number(match[2]);
     const version = Number(match[3]);
     const lastHeartbeatAt = Number(match[4]);
-    const heartbeatDue = !Number.isFinite(lastHeartbeatAt) || now - lastHeartbeatAt >= HEARTBEAT_MS;
+    if (!Number.isSafeInteger(revision) || !Number.isSafeInteger(version) || !Number.isSafeInteger(lastHeartbeatAt)) continue;
+    if (lastHeartbeatAt > now + 5000) continue;
+    const heartbeatDue = now - lastHeartbeatAt >= HEARTBEAT_MS;
     return {
       tag: candidate,
-      lastHeartbeatAt: Number.isFinite(lastHeartbeatAt) ? lastHeartbeatAt : 0,
-      knownVersion: !heartbeatDue && Number.isSafeInteger(version) ? version : null
+      lastHeartbeatAt,
+      knownRevision: revision,
+      knownVersion: !heartbeatDue ? version : null
     };
   }
-  return { tag: null, knownVersion: null, lastHeartbeatAt: 0 };
+  return empty;
 }
 
 function createServerlessHandler({ store: staticStore, getStore } = {}) {
@@ -197,14 +202,14 @@ function createServerlessHandler({ store: staticStore, getStore } = {}) {
       if (authenticated && !token) throw new HttpError('UNAUTHORIZED', 'Thiếu hoặc sai phiên chơi.', 401);
       const scope = hash(authenticated ? token : source + ':' + path);
       const scopeTag = scope.slice(0, 12);
-      const requestHash = writing ? hash(path + ':' + rawBody) : null;
+      const requestHash = writing ? hash(JSON.stringify({ path, body })) : null;
       let code = path === '/api/create' ? null : String(body.roomCode || url.searchParams.get('room') || req.headers['x-room-code'] || '').toUpperCase();
       if (code !== null && !/^[A-Z2-9]{6}$/.test(code)) throw new HttpError('ROOM_NOT_FOUND', 'Không tìm thấy phòng.', 404);
       const started = performance.now();
       const sourceOperation = path === '/api/create' ? 'create' : path === '/api/join' ? 'join' : 'api';
       const sessionOperation = authenticated ? (writing ? 'action' : 'state') : null;
 
-      const parsedCond = path === '/api/state' ? parseIfNoneMatch(req.headers['if-none-match'], code, scopeTag, Date.now()) : { tag: null, knownVersion: null, lastHeartbeatAt: 0 };
+      const parsedCond = path === '/api/state' ? parseIfNoneMatch(req.headers['if-none-match'], code, scopeTag, Date.now()) : { tag: null, knownVersion: null, knownRevision: null, lastHeartbeatAt: 0 };
 
       let initial;
       if (path === '/api/state' && parsedCond.knownVersion !== null && typeof store.readIfChanged === 'function') {
@@ -218,7 +223,10 @@ function createServerlessHandler({ store: staticStore, getStore } = {}) {
           knownVersion: parsedCond.knownVersion
         });
         if (initial?.unchanged && parsedCond.tag) {
-          if (initial.now - parsedCond.lastHeartbeatAt < HEARTBEAT_MS) {
+          const sameVersion = initial.version === parsedCond.knownVersion;
+          const sameRevision = initial.revision === parsedCond.knownRevision;
+          const withinHeartbeat = parsedCond.lastHeartbeatAt <= initial.now + 5000 && initial.now - parsedCond.lastHeartbeatAt < HEARTBEAT_MS;
+          if (sameVersion && sameRevision && withinHeartbeat) {
             return reply(res, 304, null, req, { ETag: parsedCond.tag, 'X-Server-Time': String(initial.now) });
           }
           initial = await store.read(code, scope, null);
@@ -313,9 +321,12 @@ function createServerlessHandler({ store: staticStore, getStore } = {}) {
         } else if (path === '/api/state') {
           result = { ...manager.view(room, player), transport: 'poll' };
           const stateChanged = room.revision !== oldRevision;
+          const reactionExpiredSinceEtag = !room.state && Boolean(
+            room.social?.events?.some(e => now - e.at >= 15000 && e.at + 15000 > parsedCond.lastHeartbeatAt)
+          );
           const etag = makeEtag(room.code, room.revision, loaded.record.version, Number(presence[player.id] || now), scopeTag);
           if (!freshPresence && !stateChanged) {
-            if (parsedCond.tag && parsedCond.tag === etag) {
+            if (!reactionExpiredSinceEtag && parsedCond.tag && parsedCond.tag === etag) {
               return reply(res, 304, null, req, { ETag: etag, 'X-Server-Time': String(now) });
             }
             return reply(res, 200, result, req, { ETag: etag });
@@ -324,6 +335,7 @@ function createServerlessHandler({ store: staticStore, getStore } = {}) {
           if (freshPresence && !stateChanged && wasOnline) {
             if (typeof store.touchPresence === 'function') {
               const touched = await store.touchPresence(room.code, player.id, now);
+              if (touched?.updated === false) continue;
               if (!touched?.unsupported) {
                 return reply(res, 200, result, req, { ETag: etag });
               }

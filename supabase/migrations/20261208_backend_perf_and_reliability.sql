@@ -135,9 +135,12 @@ declare
   count_hits integer;
   r_version bigint;
   r_payload jsonb;
+  r_phase text;
   r_found boolean := false;
   deadline_text text;
 begin
+  if room_code is not null and room_code !~ '^[A-Z2-9]{6}$' then raise exception 'Invalid room'; end if;
+  if known_version is not null and known_version < 0 then raise exception 'Invalid version'; end if;
   if source_hash is null or source_hash !~ '^[a-f0-9]{64}$' then raise exception 'Invalid source'; end if;
   if scope_hash is null or scope_hash !~ '^[a-f0-9]{64}$' then raise exception 'Invalid scope'; end if;
   source_max := case source_operation when 'create' then 30 when 'join' then 180 when 'api' then 3000 else null end;
@@ -166,17 +169,57 @@ begin
   end if;
 
   if room_code is not null then
-    select r.version, r.payload, r.payload#>>'{rooms,0,deadline}'
-      into r_version, r_payload, deadline_text
+    select r.version, r.payload, r.room_phase, r.payload#>>'{rooms,0,deadline}'
+      into r_version, r_payload, r_phase, deadline_text
       from green_trap_trial.rooms r
       where r.code = room_code and r.expires_at > clock_timestamp();
     r_found := found;
   end if;
 
-  if r_found and known_version is not null and r_version = known_version and game_trial_read_if_changed.request_id is null then
-    if deadline_text is null or deadline_text::bigint > now_ms then
-      return jsonb_build_object('allowed', true, 'now', now_ms, 'unchanged', true, 'version', r_version);
-    end if;
+  if r_found
+     and known_version is not null
+     and r_version = known_version
+     and game_trial_read_if_changed.request_id is null
+     and (deadline_text is null or (deadline_text ~ '^[0-9]+$' and deadline_text::bigint > now_ms))
+     and exists (
+       select 1
+       from jsonb_array_elements(r_payload#>'{rooms,0,players}') p
+       where coalesce(p->>'removed', 'false') <> 'true'
+         and p->>'secret' ~ '^[a-f0-9]{64}$'
+         and pg_catalog.encode(pg_catalog.sha256(pg_catalog.convert_to(p->>'secret', 'utf8')), 'hex') = scope_hash
+     )
+     and not exists (
+       select 1
+       from jsonb_array_elements(r_payload#>'{rooms,0,players}') p
+       cross join lateral (
+         select coalesce(nullif(r_payload#>>array['presence', p->>'id'], '')::bigint, 0) as last_seen
+       ) ls
+       where coalesce(p->>'removed', 'false') <> 'true'
+         and coalesce(
+           case
+             when jsonb_typeof(r_payload->'online') = 'object' and (r_payload->'online') ? (p->>'id')
+               then (r_payload->'online'->>(p->>'id'))::boolean
+             else null
+           end,
+           ls.last_seen > 0
+         ) is distinct from (ls.last_seen > now_ms - 45000)
+     )
+     and not (
+       r_phase is null
+       and jsonb_typeof(r_payload#>'{rooms,0,social,events}') = 'array'
+       and exists (
+         select 1
+         from jsonb_array_elements(r_payload#>'{rooms,0,social,events}') e
+         where coalesce(nullif(e->>'at', '')::bigint, 0) > now_ms - 45000
+       )
+     ) then
+    return jsonb_build_object(
+      'allowed', true,
+      'now', now_ms,
+      'unchanged', true,
+      'version', r_version,
+      'revision', coalesce(nullif(r_payload#>>'{rooms,0,revision}', '')::bigint, 0)
+    );
   end if;
 
   return jsonb_build_object(
@@ -246,6 +289,8 @@ declare
   room_expiry timestamptz;
   merged_payload jsonb;
   merged_presence jsonb;
+  merged_online jsonb;
+  now_ms bigint := floor(extract(epoch from clock_timestamp()) * 1000)::bigint;
 begin
   if room_code is null or room_code !~ '^[A-Z2-9]{6}$' or expected_version < 0 or source_hash is null or source_hash !~ '^[a-f0-9]{64}$' or operation not in ('create', 'join', 'write') then
     raise exception 'Invalid commit';
@@ -332,6 +377,21 @@ begin
       into merged_presence
       from jsonb_each(new_payload->'presence') as e;
       merged_payload := jsonb_set(new_payload, '{presence}', merged_presence, true);
+      if jsonb_typeof(merged_payload->'online') = 'object' then
+        select coalesce(jsonb_object_agg(
+          o.key,
+          case
+            when merged_presence ? o.key
+             and coalesce((old_payload->'presence'->>o.key)::bigint, 0) > coalesce((new_payload->'presence'->>o.key)::bigint, 0)
+             and coalesce((merged_presence->>o.key)::bigint, 0) > now_ms - 45000
+              then 'true'::jsonb
+            else o.value
+          end
+        ), '{}'::jsonb)
+        into merged_online
+        from jsonb_each(merged_payload->'online') as o;
+        merged_payload := jsonb_set(merged_payload, '{online}', merged_online, true);
+      end if;
     end if;
     update green_trap_trial.rooms r
       set version = old_version + 1, payload = merged_payload, expires_at = room_expiry
