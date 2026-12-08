@@ -49,7 +49,7 @@ async function scenario(count,players){
   now=Math.max(...groups.map(cs=>manager.getRoom(cs[0].session.roomCode).deadline));manager.tick();
   await waitFor(()=>groups.every(cs=>cs.every(c=>c.latest.game.phase==='BLIND_ACTION')));
   await Promise.all(groups.flatMap(cs=>cs.map(c=>submit(c,{action:{invest:false,bankAction:{type:'NONE'}}}))));
-  now=Math.max(...groups.map(cs=>manager.getRoom(cs[0].session.roomCode).deadline));manager.tick();
+  const pendingBlind=groups.map(cs=>manager.getRoom(cs[0].session.roomCode)).filter(r=>r&&r.state?.phase==='BLIND_ACTION');if(pendingBlind.length){now=Math.max(...pendingBlind.map(r=>r.deadline));manager.tick();}
   await waitFor(()=>groups.every(cs=>cs.every(c=>['REVEAL','GAME_OVER'].includes(c.latest.game.phase))));
   for(const cs of groups)for(const c of cs){assert.equal(c.latest.game.history.at(-1).requiredVotes,Math.ceil(players/2));assert.equal(c.latest.game.myPlayer.coins,2);}
   if(round<10){now=Math.max(...groups.map(cs=>manager.getRoom(cs[0].session.roomCode).deadline));manager.tick();await waitFor(()=>groups.every(cs=>cs.every(c=>c.latest.game.phase==='DEBATE'&&c.latest.game.round===round+1)));}

@@ -235,3 +235,82 @@ test('exhausted ambiguous create retries report unresolved cleanup rather than p
   assert.deepEqual(report.cleanup.failures, ['CREATE_OWNERSHIP_UNRESOLVED']);
   assert.equal(report.cleanup.hostSucceeded, false); assertRedacted(report, api);
 });
+
+test('match mode options validate rooms, rounds, actions, players >= 3, and block production targets', async () => {
+  const m = options(['--url', 'http://localhost:4567', '--mode', 'match', '--rooms', '3', '--players', '6', '--rounds', '10', '--actions', 'mixed', '--conditional-poll']);
+  assert.equal(m.mode, 'match');
+  assert.equal(m.rooms, 3);
+  assert.equal(m.players, 6);
+  assert.equal(m.rounds, 10);
+  assert.equal(m.actions, 'mixed');
+  assert.equal(m.conditionalPoll, true);
+  assert.throws(() => options(['--url', 'http://localhost:4567', '--mode', 'match', '--players', '2']), /INVALID_PLAYERS/);
+  assert.throws(() => options(['--url', 'http://localhost:4567', '--mode', 'bad']), /INVALID_MODE/);
+  assert.throws(() => options(['--url', 'http://localhost:4567', '--mode', 'match', '--actions', 'bad']), /INVALID_ACTIONS/);
+  assert.throws(() => options(['--url', 'http://localhost:4567', '--mode', 'match', '--rooms', '0']), /INVALID_ROOMS/);
+  await assert.rejects(run({ url: 'https://greentrap.vercel.app', mode: 'match', players: 3, allowRemote: true }), /PRODUCTION_TARGET_FORBIDDEN/);
+});
+
+test('match mode plays full 10-round multi-room lifecycle against real serverless handler with privacy, 304 polls, and cleanup', async t => {
+  const { createServerlessHandler } = require('../server/serverless-game.cjs');
+  const rooms = new Map();
+  const receipts = new Map();
+  const time = Date.now();
+  const store = {
+    async limit() {},
+    async read(code, scope, requestId) {
+      return structuredClone({ record: rooms.get(code) || null, receipt: receipts.get(scope + ':' + requestId) || null, now: time });
+    },
+    async readLimited(input) {
+      return { allowed: true, ...(await this.read(input.code, input.scope, input.requestId)) };
+    },
+    async readIfChanged(input) {
+      const rec = rooms.get(input.code);
+      const dl = rec?.payload?.rooms?.[0]?.deadline;
+      if (rec && input.knownVersion === rec.version && (dl === null || dl === undefined || dl > time)) {
+        return { allowed: true, now: time, unchanged: true, version: rec.version };
+      }
+      return { allowed: true, ...(await this.read(input.code, input.scope, input.requestId)) };
+    },
+    async touchPresence() { return { updated: true }; },
+    async commit({ code, expectedVersion, payload, scope, requestId, requestHash, response }) {
+      const key = scope + ':' + requestId;
+      if (requestId && receipts.has(key)) return { receipt: structuredClone(receipts.get(key)) };
+      const old = rooms.get(code);
+      if ((old?.version ?? 0) !== expectedVersion) {
+        return { conflict: true, now: time, record: old ? structuredClone({ version: old.version, payload: old.payload }) : null };
+      }
+      if (payload) rooms.set(code, structuredClone({ version: expectedVersion + 1, payload, expires: time + 14400000 }));
+      else rooms.delete(code);
+      if (!requestId) return { committed: true };
+      const receipt = { requestHash, response };
+      receipts.set(key, structuredClone(receipt));
+      return { receipt };
+    }
+  };
+  const srv = http.createServer(createServerlessHandler({ store }));
+  await new Promise(r => srv.listen(0, '127.0.0.1', r));
+  t.after(() => { srv.closeAllConnections(); srv.close(); });
+  const origin = 'http://127.0.0.1:' + srv.address().port;
+
+  // 1. Safe actions across 2 parallel rooms of 4 players each (full 10 rounds -> GAME_OVER)
+  const report = await run({ url: origin, mode: 'match', rooms: 2, players: 4, rounds: 10, actions: 'safe', concurrency: 4, conditionalPoll: true });
+  assert.equal(report.ok, true, JSON.stringify(report));
+  assert.equal(report.gamesCompleted, 2);
+  assert.equal(report.roundsCompleted, 20);
+  assert.deepEqual(report.phasesObserved, ['BLIND_ACTION', 'DEBATE', 'GAME_OVER', 'LOBBY', 'REVEAL']);
+  assert.ok(report.notModifiedCount > 0, 'conditionalPoll must observe 304 Not Modified responses');
+  assert.equal(report.cleanup.roomRemoved, true);
+  assert.equal(report.cleanup.roomsRemoved, 2);
+  assert.equal(rooms.size, 0, 'All rooms must be deleted after finish_leave');
+  for (const kind of ['create', 'join', 'avatar', 'react', 'start', 'submitDebate', 'skipDiscussion', 'submitAction', 'next', 'finishLeave', 'finishLeaveHost', 'verifyCleanup']) {
+    assert.ok(report.requests[kind]?.attempts > 0, 'Missing request telemetry for ' + kind);
+  }
+
+  // 2. Mixed actions (invest / INSPECT / EXPEL)
+  const mixedReport = await run({ url: origin, mode: 'match', rooms: 1, players: 5, rounds: 10, actions: 'mixed', concurrency: 5 });
+  assert.equal(mixedReport.ok, true, JSON.stringify(mixedReport));
+  assert.equal(mixedReport.gamesCompleted, 1);
+  assert.equal(mixedReport.cleanup.roomRemoved, true);
+  assert.equal(rooms.size, 0);
+});
