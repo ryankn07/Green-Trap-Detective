@@ -1,16 +1,19 @@
 (function(){
  'use strict';
+ const compat=window.GreenTrapCompat||{};
+ const onFinish=(anim,ms,cb)=>{if(anim&&anim.finished){anim.finished.catch(()=>{}).finally(cb);return;}if(compat.whenFinished){compat.whenFinished(anim,ms,cb);return;}cb();};
  const reduced=matchMedia('(prefers-reduced-motion: reduce)');
  const flying=new Set(),animations=new Set(),locked=new Set(),inspected=new Set(),pendingInspections=new Set();
  let context=null,view=null,draft=null,layer=null,queued=0,peekCard=null,peekTicket=0;
  const peekAnimations=new Set();
  const icons={inspect:'<path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/>',expel:'<circle cx="12" cy="12" r="7"/><path d="M12 2v5m0 10v5M2 12h5m10 0h5m-8-8 6 6m0-6-6 6"/>'};
- const identity=value=>value?.game?JSON.stringify([value.room.code,value.game.gameId,value.game.myPlayer.id]):null;
- const turnKey=value=>JSON.stringify([identity(value),value?.game?.round]);
+ const identity=value=>value?.game?value.room.code+':'+value.game.gameId+':'+value.game.myPlayer.id:null;
+ const turnKey=value=>{const id=identity(value);return id?id+':'+(value?.game?.round??''):'';};
  const inspectionKey=item=>item.round+':'+item.targetId;
  function onScreen(node){
   if(!node?.isConnected||!node.getClientRects().length)return false;
   const box=node.getBoundingClientRect();let left=Math.max(0,box.left),right=Math.min(innerWidth,box.right),top=Math.max(0,box.top),bottom=Math.min(innerHeight,box.bottom);
+  if(right-left<=4||bottom-top<=4)return false;
   for(let parent=node.parentElement;parent&&parent!==document.body;parent=parent.parentElement){
    const style=getComputedStyle(parent);
    if(/auto|scroll|hidden|clip/.test(style.overflowY+style.overflowX)){
@@ -26,13 +29,13 @@
   if(reduced.matches&&!allowInvestmentMotion){frames=frames.map(frame=>({opacity:frame.opacity??1}));duration=Math.min(duration,160);delay=0;}
   try{
    const animation=node.animate(frames,{id:'gt-action-'+key,duration,delay,easing,fill:'both'});
-   animations.add(animation);animation.finished.catch(()=>{}).finally(()=>animations.delete(animation));return animation;
+   animations.add(animation);onFinish(animation,duration+delay,()=>animations.delete(animation));return animation;
   }catch{return null;}
  }
  function pulse(node,key='choice',color='#8fac6d'){
   if(!onScreen(node))return;
   const animation=track(node,key,[{opacity:.72,boxShadow:'0 0 0 0 '+color+'00'},{opacity:1,boxShadow:'0 0 0 4px '+color+'55',offset:.35},{opacity:1,boxShadow:'0 0 0 0 '+color+'00'}],650);
-  animation?.finished.catch(()=>{}).finally(()=>animation.cancel());
+  if(animation)onFinish(animation,650,()=>animation.cancel());
  }
  function overlay(){
   if(!layer?.isConnected){layer=document.createElement('div');layer.className='gi-action-fx-layer';layer.setAttribute('aria-hidden','true');document.body.append(layer);}return layer;
@@ -40,7 +43,7 @@
  function transient(node,key,frames,duration,delay=0,easing,allowInvestmentMotion=false){
   overlay().append(node);flying.add(node);const animation=track(node,key,frames,duration,delay,easing,allowInvestmentMotion);
   if(!animation){node.remove();flying.delete(node);return;}
-  animation.finished.catch(()=>{}).finally(()=>{node.remove();flying.delete(node);animation.cancel();if(layer&&!layer.childElementCount){layer.remove();layer=null;}});
+  onFinish(animation,duration+delay,()=>{node.remove();flying.delete(node);animation.cancel();if(layer&&!layer.childElementCount){layer.remove();layer=null;}});
  }
  function ripple(destination,kind){
   if(!destination||reduced.matches)return;
@@ -56,7 +59,7 @@
  function coinPicture(){
   const picture=document.createElement('picture');picture.className='gi-brand-picture';
   const source=document.createElement('source');source.type='image/webp';source.srcset='/brand/green-coin.webp';
-  const image=document.createElement('img');image.src='/brand/green-coin.png';image.alt='';
+  const image=document.createElement('img');image.src='/brand/green-coin.png';image.alt='';image.decoding='async';
   picture.append(source,image);return picture;
  }
  function coins(origin,destination,count,kind){
@@ -204,9 +207,9 @@
   const start=()=>requestAnimationFrame(()=>{
    if(ticket!==peekTicket||card.hidden||document.hidden||!onScreen(image))return;
    const animation=track(image,'role-peek',[{opacity:0,transform:'perspective(1100px) rotateY(-52deg) translateY(20px) scale(.9)'},{opacity:1,transform:'perspective(1100px) rotateY(4deg) translateY(-3px) scale(1.01)',offset:.65},{opacity:1,transform:'none'}],430);
-   if(animation){peekAnimations.add(animation);animation.finished.catch(()=>{}).finally(()=>{peekAnimations.delete(animation);animation.cancel();});}
+   if(animation){peekAnimations.add(animation);onFinish(animation,430,()=>{peekAnimations.delete(animation);animation.cancel();});}
   });
-  if(image.complete&&image.naturalWidth)start();else image.decode().then(start).catch(()=>{});
+  if(image.complete&&image.naturalWidth)start();else if(typeof image.decode==='function')image.decode().then(start).catch(()=>{});else image.addEventListener('load',start,{once:true});
  }
  function rendered(value){view=value;preview(value);resume();}
  document.addEventListener('scroll',resume,{capture:true,passive:true});

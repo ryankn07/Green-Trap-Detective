@@ -1,6 +1,15 @@
 /* Green Trap Detective card-art integration; no changes to game logic or role secrecy. */
 (function () {
   "use strict";
+  const compat = window.GreenTrapCompat || {};
+  const onMediaChange = compat.onMediaChange || ((mql, fn) => {
+    if (mql?.addEventListener) mql.addEventListener("change", fn);
+    else if (mql?.addListener) mql.addListener(fn);
+  });
+  const openDlg = el => compat.openDialog ? compat.openDialog(el) : el.showModal();
+  const closeDlg = el => compat.closeDialog ? compat.closeDialog(el) : el.close();
+  const isConstrained = () => Boolean(compat.isConstrainedNetwork && compat.isConstrainedNetwork());
+
   const app = document.getElementById("app");
   if (!app || !window.MutationObserver) return;
   const scenery = document.querySelector("[data-landscape-parallax]");
@@ -24,14 +33,38 @@
     document.documentElement.addEventListener("pointerleave", resetScenery);
     window.addEventListener("blur", resetScenery);
     document.addEventListener("visibilitychange", () => { if (document.hidden) resetScenery(); });
-    reducedMotion.addEventListener("change", resetScenery);
+    onMediaChange(reducedMotion, resetScenery);
   }
   const cardCode = /^PROJ_(?:0[1-9]|1\d|2[0-5])$/;
+  function markCardUnavailable(picture, unavailable) {
+    const card = picture.closest(".gi-card-preview");
+    if (!card) return;
+    card.classList.toggle("gi-card-unavailable", unavailable);
+    const project = card.closest("section.project");
+    if (project) project.classList.toggle("gi-project-card-failed", unavailable);
+    const button = card.querySelector("button");
+    if (button) {
+      if (unavailable) {
+        if (!button.dataset.origLabel) button.dataset.origLabel = button.textContent || "";
+        button.textContent = "Không tải được hình thẻ";
+        button.disabled = true;
+      } else if (button.disabled && button.textContent === "Không tải được hình thẻ") {
+        button.textContent = button.dataset.origLabel || "";
+        button.disabled = false;
+      }
+    }
+  }
   function bindCardPicture(picture) {
     if (!picture || picture.dataset.cardFallbackBound) return;
     const image = picture.querySelector("img");
     if (!image) return;
     picture.dataset.cardFallbackBound = "1";
+    image.addEventListener("load", () => {
+      if (image.naturalWidth > 0) {
+        delete picture.dataset.cardLoadFailed;
+        markCardUnavailable(picture, false);
+      }
+    });
     image.addEventListener("error", () => {
       const failed = image.currentSrc || image.src;
       if (failed.includes("/cards-hd-webp/")) {
@@ -50,17 +83,8 @@
           return;
         }
       }
-      const card = picture.closest(".gi-card-preview");
-      if (card) {
-        card.classList.add("gi-card-unavailable");
-        const project = card.closest("section.project");
-        if (project) project.classList.add("gi-project-card-failed");
-        const button = card.querySelector("button");
-        if (button) {
-          button.textContent = "Không tải được hình thẻ";
-          button.disabled = true;
-        }
-      }
+      picture.dataset.cardLoadFailed = "1";
+      markCardUnavailable(picture, true);
     });
   }
   function addWebpSource(picture, id, before = null) {
@@ -72,8 +96,15 @@
     if (before?.parentNode === picture) picture.insertBefore(source, before);
     else picture.prepend(source);
   }
+  function applyCardIdAttributes(picture, id) {
+    if (!id || !cardCode.test(id)) return;
+    picture.dataset.cardId = id;
+    const cardHolder = picture.closest(".gi-card-preview, .welcome-card");
+    if (cardHolder) cardHolder.dataset.cardId = id;
+  }
   function enhanceExistingCardPictures(root) {
     if (!root || !root.querySelectorAll) return;
+    const constrained = isConstrained();
     root.querySelectorAll("picture:not(.gi-brand-picture)").forEach(picture => {
       if (picture.dataset.cardFallbackBound) return;
       const image = picture.querySelector("img");
@@ -81,8 +112,14 @@
         /^\/cards-hd\//.test(source.getAttribute("srcset") || "")
       );
       const hdPath = hdSource?.getAttribute("srcset") || "";
-      const id = hdPath.match(/^\/cards-hd\/([A-Z0-9_]+)\.png$/)?.[1];
-      if (id) {
+      const fallbackPath = picture.dataset.fallback || image?.getAttribute("src") || "";
+      const id = (hdPath.match(/^\/cards-hd\/([A-Z0-9_]+)\.png$/)?.[1])
+        || (fallbackPath.match(/^\/cards\/([A-Z0-9_]+)\.png$/)?.[1]);
+      if (id) applyCardIdAttributes(picture, id);
+      if (constrained && picture.closest(".welcome-card-left, .welcome-card-right") && fallbackPath) {
+        picture.querySelectorAll("source").forEach(s => s.remove());
+        if (image && image.getAttribute("src") !== fallbackPath) image.src = fallbackPath;
+      } else if (id && hdSource) {
         if (hdSource.type !== "image/png") hdSource.type = "image/png";
         addWebpSource(picture, id, hdSource);
       }
@@ -110,7 +147,7 @@
     const close = document.createElement("button");
     close.type = "button";
     close.textContent = "Đóng ✕";
-    close.addEventListener("click", () => dlg.close());
+    close.addEventListener("click", () => closeDlg(dlg));
     top.append(label, close);
     const fullWrap = document.createElement("div");
     fullWrap.className = "gi-card-preview gi-card-full-wrap";
@@ -118,12 +155,18 @@
     viewport.className = "gi-card-image-viewport";
     const picture = document.createElement("picture");
     const full = document.createElement("img");
+    full.className = "gi-card-full";
+    full.decoding = "async";
     const cardPath = new URL(src, location.href).pathname;
     const cardId = cardPath.match(/(PROJ_(?:0[1-9]|1\d|2[0-5]))\.(?:png|webp)$/)?.[1];
     const hdPath = cardId ? "/cards-hd/" + cardId + ".png" : cardPath;
     const original = cardId ? "/cards/" + cardId + ".png" : cardPath.replace("/cards-hd/", "/cards/");
     picture.dataset.cardImage = "1";
     picture.dataset.fallback = original;
+    if (cardId) {
+      picture.dataset.cardId = cardId;
+      fullWrap.dataset.cardId = cardId;
+    }
     addWebpSource(picture, cardId);
     const hdSource = document.createElement("source");
     hdSource.type = "image/png";
@@ -137,9 +180,9 @@
     fullWrap.appendChild(viewport);
     dlg.append(top, fullWrap);
     dlg.addEventListener("close", () => dlg.remove(), { once: true });
-    dlg.addEventListener("click", e => { if (e.target === dlg) dlg.close(); });
+    dlg.addEventListener("click", e => { if (e.target === dlg) closeDlg(dlg); });
     document.body.appendChild(dlg);
-    dlg.showModal();
+    openDlg(dlg);
   }
   function enhancePrivateRole() {
     app.querySelectorAll("#role, #mobile-role-value").forEach(holder => {
@@ -155,7 +198,9 @@
     const picture = document.createElement("picture");
     picture.dataset.cardImage = "1";
     picture.dataset.fallback = "/cards/ROLE_" + code + ".png";
-    addWebpSource(picture, "ROLE_" + code);
+    if (!isConstrained()) {
+      addWebpSource(picture, "ROLE_" + code);
+    }
     const hdSource = document.createElement("source");
     hdSource.type = "image/png";
     hdSource.srcset = "/cards-hd/ROLE_" + code + ".png";
@@ -164,7 +209,8 @@
     img.alt = "Thẻ vai trò riêng của bạn";
     img.loading = holder.id === "mobile-role-value" ? "eager" : "lazy";
     img.decoding = "async";
-    picture.append(hdSource, img);
+    if (!isConstrained()) picture.append(hdSource, img);
+    else picture.append(img);
     bindCardPicture(picture);
     preview.appendChild(picture);
     holder.appendChild(preview);
@@ -183,6 +229,16 @@
   document.addEventListener("pointercancel", hidePrivateRole, true);
   window.addEventListener("blur", hidePrivateRole);
   document.addEventListener("visibilitychange", () => { if (document.hidden) hidePrivateRole(); });
+  window.addEventListener("online", () => {
+    document.querySelectorAll('picture[data-card-load-failed="1"] img').forEach(img => {
+      const pic = img.parentElement;
+      const retrySrc = pic?.dataset.fallback || img.getAttribute("src");
+      if (retrySrc) {
+        delete pic.dataset.cardLoadFailed;
+        img.src = retrySrc;
+      }
+    });
+  });
 
   function enhance() {
     enhanceExistingCardPictures(app);
@@ -196,6 +252,7 @@
     const title = project.querySelector("h2")?.textContent || id;
     const card = document.createElement("div");
     card.className = "gi-card-preview";
+    card.dataset.cardId = id;
     const button = document.createElement("button");
     button.className = "gi-card-button";
     button.type = "button";
@@ -206,22 +263,26 @@
     const picture = document.createElement("picture");
     const url = "/cards/" + id + ".png";
     picture.dataset.cardImage = "1";
+    picture.dataset.cardId = id;
     picture.dataset.fallback = url;
     const hdSource = document.createElement("source");
     hdSource.type = "image/png";
     hdSource.srcset = "/cards-hd/" + id + ".png";
-    addWebpSource(picture, id, hdSource);
+    if (!isConstrained()) {
+      addWebpSource(picture, id, hdSource);
+    }
     const img = document.createElement("img");
     img.src = url;
     img.alt = "Thẻ dự án: " + title;
     img.loading = "eager";
     img.decoding = "async";
     img.setAttribute("fetchpriority", "high");
-    picture.append(hdSource, img);
+    if (!isConstrained()) picture.append(hdSource, img);
+    else picture.append(img);
     bindCardPicture(picture);
     viewport.appendChild(picture);
     button.appendChild(viewport);
-    button.addEventListener("click", () => openCard(img.currentSrc || url, title));
+    button.addEventListener("click", () => openCard("/cards-hd/" + id + ".png", title));
     card.appendChild(button);
     const info = document.createElement("div");
     info.className = "gi-project-accessible-copy";

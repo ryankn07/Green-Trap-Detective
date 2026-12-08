@@ -1,7 +1,20 @@
 'use strict';
 const app=document.getElementById('app'), statusEl=document.getElementById('connection'),toast=document.getElementById('toast');
+const compat=window.GreenTrapCompat||{};
+const safeStorage=compat.storage||{get:k=>{try{return sessionStorage.getItem(k);}catch{return null;}},set:(k,v)=>{try{sessionStorage.setItem(k,v);}catch{}},remove:k=>{try{sessionStorage.removeItem(k);}catch{}}};
+const lastItem=list=>compat.lastItem?compat.lastItem(list):(list&&list.length?list[list.length-1]:undefined);
+const makeUUID=()=>compat.randomUUID?compat.randomUUID():crypto.randomUUID();
+const createTimeout=(ms,parent)=>compat.createTimeoutSignal?compat.createTimeoutSignal(ms,parent):{signal:parent||undefined,cleanup(){}};
+const onMediaChange=compat.onMediaChange||((mql,fn)=>{if(mql?.addEventListener)mql.addEventListener('change',fn);else if(mql?.addListener)mql.addListener(fn);});
+const setAppInert=flag=>compat.setInert?compat.setInert(app,flag):(app.inert=Boolean(flag));
+const openDlg=el=>compat.openDialog?compat.openDialog(el):el.showModal();
+const closeDlg=el=>compat.closeDialog?compat.closeDialog(el):el.close();
+const isDlgOpen=el=>compat.isDialogOpen?compat.isDialogOpen(el):Boolean(el&&el.open);
+const focusEl=(el,opts)=>compat.safeFocus?compat.safeFocus(el,opts):el?.focus?.(opts);
+const canStream=res=>compat.supportsReadableStream?compat.supportsReadableStream(res):Boolean(res?.body?.getReader&&typeof TextDecoder!=='undefined');
 let session=null,snapshot=null,aborter=null,delay=750,clock=null,requesting=false,statementDraft=null,actionDraft=null;
 let clockAnchor=null,peopleOpen=false,endingLeaveSent=false;
+let inFlightStateRead=null,pendingSyncTimer=0,pendingSyncNotice=false,streamFailures=0,cachedClockEl=null,cachedProgressEl=null;
 let kickConfirmationId=null,kickSubmittingId=null;
 const kickEffects=new Map();
 const eliminationEffects=new Map();
@@ -54,7 +67,7 @@ function showPhaseTransition(previous,current){
  screen.querySelector('.gi-phase-round').textContent=next.phase==='GAME_OVER'?'HÀNH TRÌNH KHÉP LẠI':'LƯỢT '+next.round+' / '+next.roundLimit;
  screen.querySelectorAll('.gi-phase-steps span').forEach((step,index)=>{step.dataset.state=index<info.step?'done':index===info.step?'active':'next';});
  // Close old top-layer card previews before covering the new phase.
- document.querySelectorAll('dialog[open]:not(#tutorial-dialog):not(#rules-dialog)').forEach(dialog=>dialog.close());
+ document.querySelectorAll('dialog[open]:not(#tutorial-dialog):not(#rules-dialog)').forEach(dialog=>closeDlg(dialog));
  phaseScreen=screen;document.body.appendChild(screen);
  const dismiss=()=>{if(phaseScreen===screen){clearPhaseTransition();window.GreenTrapMotion?.resumeScene?.();window.GreenTrapActionFX?.resume();playEliminationEffects();}};
  screen.addEventListener('animationend',event=>{if(event.target===screen&&event.animationName==='gi-phase-screen')dismiss();});
@@ -64,7 +77,7 @@ let actionBurnHold=null;
 function cancelActionBurn(){
  if(!actionBurnHold)return;
  clearTimeout(actionBurnHold.timer);actionBurnHold.fire.remove();actionBurnHold.burnCanvas.remove();actionBurnHold.header.classList.remove('gi-clock-burning');
- actionBurnHold=null;app.inert=false;
+ actionBurnHold=null;setAppInert(false);
 }
 function finishActionBurn(){
  const hold=actionBurnHold;if(!hold)return;
@@ -78,8 +91,8 @@ function startActionBurn(previous,value){
  const fire=document.createElement('span');fire.className='gi-clock-fire';fire.setAttribute('aria-hidden','true');
  fire.innerHTML='<svg viewBox="0 0 28 34"><path class="gi-fire-outer" d="M15 1c2 9-7 11-4 18-4-1-5-5-4-8C-4 22 3 33 14 33s18-12 9-23c1 6-2 8-3 8C23 10 16 7 15 1Z"/><path class="gi-fire-inner" d="M14 16c2 5-3 7-2 10-2 0-3-2-3-3-3 6 1 10 5 10 6 0 9-7 5-11 0 3-2 4-2 4 1-4-2-7-3-10Z"/></svg><i></i><i></i>';
  actionBurnHold={previous,header,fire,burnCanvas,context:burnCanvas.getContext('2d'),particles:[],lastPaint:performance.now(),from:Math.max(0,progress.value),started:performance.now(),duration,reduced};
- snapshot=value;clearPhaseTransition();document.querySelectorAll('dialog[open]:not(#tutorial-dialog):not(#rules-dialog)').forEach(dialog=>dialog.close());
- header.classList.add('gi-clock-burning');header.append(burnCanvas,fire);app.inert=true;
+ snapshot=value;clearPhaseTransition();document.querySelectorAll('dialog[open]:not(#tutorial-dialog):not(#rules-dialog)').forEach(dialog=>closeDlg(dialog));
+ header.classList.add('gi-clock-burning');header.append(burnCanvas,fire);setAppInert(true);
  actionBurnHold.timer=setTimeout(()=>{
   if(!actionBurnHold)return;
   paintActionBurn();
@@ -130,8 +143,15 @@ function discussionSkipButton(game,complete=false){
 }
 document.addEventListener('visibilitychange',()=>{if(document.hidden){finishActionBurn();clearPhaseTransition();clearEliminationState(true);}});
 window.addEventListener('pagehide',()=>{finishActionBurn();clearPhaseTransition();clearEliminationState(true);});
+function clearPendingSync(){
+ if(pendingSyncTimer){clearTimeout(pendingSyncTimer);pendingSyncTimer=0;}
+ if(pendingSyncNotice){pendingSyncNotice=false;if(document.body.dataset.connectionState==='syncing'){document.body.dataset.connectionState='online';if(statusEl.textContent==='Đã nhận lệnh · Đang đồng bộ')statusEl.textContent='● Trực tuyến';}}
+}
+function sameProject(a,b){return a===b||(Boolean(a&&b)&&a.id===b.id&&a.title===b.title&&a.description===b.description&&a.result===b.result);}
 function acceptSnapshot(value,skipFeedback=true,burnFeedback=true){
  if(snapshot&&snapshot.room.code===value.room.code&&snapshot.room.revision>value.room.revision)return;
+ clearPendingSync();
+ if(document.body.dataset.connectionState==='offline'||document.body.dataset.connectionState==='reconnecting'){document.body.dataset.connectionState='online';}
  synchronizeClock(value);
  if(snapshot?.room.code===value.room.code&&typeof value.room.revision==='number'&&snapshot.room.revision===value.room.revision){snapshot.serverTime=value.serverTime;snapshot.deadline=value.deadline;return;}
  window.GreenTrapSocial?.receive(value,snapshot);
@@ -143,7 +163,7 @@ function acceptSnapshot(value,skipFeedback=true,burnFeedback=true){
   // A newer phase supersedes the held board; never burn its stale timer again.
   skipFeedback=false;burnFeedback=false;
  }
- if(burnFeedback&&!document.hidden&&snapshot?.game&&value.game&&snapshot.room.code===value.room.code&&snapshot.game.gameId===value.game.gameId&&snapshot.game.round===value.game.round&&snapshot.game.phase==='BLIND_ACTION'&&['REVEAL','GAME_OVER'].includes(value.game.phase)&&value.game.history.at(-1)?.round===value.game.round&&value.game.history.at(-1)?.fastForward){
+ if(burnFeedback&&!document.hidden&&snapshot?.game&&value.game&&snapshot.room.code===value.room.code&&snapshot.game.gameId===value.game.gameId&&snapshot.game.round===value.game.round&&snapshot.game.phase==='BLIND_ACTION'&&['REVEAL','GAME_OVER'].includes(value.game.phase)&&lastItem(value.game.history)?.round===value.game.round&&lastItem(value.game.history)?.fastForward){
   if(startActionBurn(snapshot,value))return;
  }
  if(skipFeedback&&!document.hidden&&snapshot?.game&&value.game&&snapshot.room.code===value.room.code&&snapshot.game.gameId===value.game.gameId&&snapshot.game.round===value.game.round&&snapshot.game.phase==='DEBATE'&&value.game.phase==='BLIND_ACTION'&&value.game.discussionSkip?.complete&&app.querySelector('#skip-discussion')&&value.deadline-value.serverTime>2000){
@@ -172,8 +192,8 @@ function acceptSnapshot(value,skipFeedback=true,burnFeedback=true){
  if(newlyExpelled.length&&value.game.phase==='GAME_OVER'&&app.querySelector('.gi-area-players')&&!document.hidden){
   captureStatementDraft();snapshot=value;clearStatementDraft();actionDraft=null;
   window.GreenTrapMotion?.commit(value,motionFrame);
-  clearPhaseTransition();document.querySelectorAll('dialog[open]:not(#tutorial-dialog):not(#rules-dialog)').forEach(dialog=>dialog.close());
-  eliminationHold={previous};app.inert=true;refreshPlayerLists();
+  clearPhaseTransition();document.querySelectorAll('dialog[open]:not(#tutorial-dialog):not(#rules-dialog)').forEach(dialog=>closeDlg(dialog));
+  eliminationHold={previous};setAppInert(true);refreshPlayerLists();
   const label=app.querySelector('.gi-phase-header .phase');if(label)label.textContent='Công bố · Trục xuất';
   playEliminationEffects();finishClientSession(value);return;
  }
@@ -183,17 +203,17 @@ function acceptSnapshot(value,skipFeedback=true,burnFeedback=true){
   const focusedControl=focusedNode?.id;
   // Own submission changes the form, but not its project. Retain the decoded
   // image so a confirmed coin flight never races a newly mounted image decode.
-  const retainedProject=sameRound&&previous.game.phase===value.game.phase&&JSON.stringify(previous.game.project)===JSON.stringify(value.game.project)?app.querySelector('.gi-area-project'):null;
+  const retainedProject=sameRound&&previous.game.phase===value.game.phase&&sameProject(previous.game.project,value.game.project)?app.querySelector('.gi-area-project'):null;
   captureStatementDraft();snapshot=value;render(previous);
   const renderedProject=app.querySelector('.gi-area-project');
   if(retainedProject&&renderedProject&&retainedProject!==renderedProject)renderedProject.replaceWith(retainedProject);
   if(previous?.game?.gameId===value.game?.gameId){
    const history=app.querySelector('.gi-history');if(history&&historyOpen!==undefined)history.open=historyOpen;
-   if(focusedNode?.isConnected&&document.activeElement!==focusedNode)focusedNode.focus({preventScroll:true});
-   else if(focusedControl&&document.activeElement.id!==focusedControl)document.getElementById(focusedControl)?.focus({preventScroll:true});
+   if(focusedNode?.isConnected&&document.activeElement!==focusedNode)focusEl(focusedNode,{preventScroll:true});
+   else if(focusedControl&&document.activeElement?.id!==focusedControl)focusEl(document.getElementById(focusedControl),{preventScroll:true});
   }
- if(choiceOpen){openStatementChoice();if(choiceFocus)document.getElementById(choiceFocus)?.focus();}
- if(drawerFocused)(document.getElementById(choiceFocus)||document.getElementById('close-players'))?.focus();
+ if(choiceOpen){openStatementChoice();if(choiceFocus)focusEl(document.getElementById(choiceFocus));}
+ if(drawerFocused)focusEl(document.getElementById(choiceFocus)||document.getElementById('close-players'));
  for(const saved of scrolls){const el=app.querySelector(saved.selector);if(el){el.scrollLeft=saved.left;el.scrollTop=saved.top;if(saved.focused)el.focus({preventScroll:true});}}
  applyKickEffects();applyEliminationEffects();if(kickFocus)document.getElementById(kickFocus)?.focus({preventScroll:true});
  window.GreenTrapMotion?.commit(value,motionFrame);
@@ -202,7 +222,7 @@ function acceptSnapshot(value,skipFeedback=true,burnFeedback=true){
  playEliminationEffects();
  finishClientSession(value);
 }
-function finishClientSession(value){if(value.game?.phase!=='GAME_OVER'||!session)return;try{sessionStorage.setItem('green-impact-finished-game',JSON.stringify({roomCode:session.roomCode,playerId:session.playerId,view:value}));}catch{}aborter?.abort();statusEl.textContent='Ván đã kết thúc';}
+function finishClientSession(value){if(value.game?.phase!=='GAME_OVER'||!session)return;safeStorage.set('green-impact-finished-game',JSON.stringify({roomCode:session.roomCode,playerId:session.playerId,view:value}));aborter?.abort();statusEl.textContent='Ván đã kết thúc';}
 function remainingMilliseconds(){return clockAnchor?Math.max(0,clockAnchor.remaining-(performance.now()-clockAnchor.at)):0;}
 function remainingSeconds(){return Math.ceil(remainingMilliseconds()/1000);}
 function scheduleClock(){if(!clock&&(clockAnchor||actionBurnHold)&&!document.hidden)clock=requestAnimationFrame(paintClock);}
@@ -215,12 +235,16 @@ function synchronizeClock(value){
 }
 function paintClock(){
  clock=null;if(document.hidden)return;if(actionBurnHold){paintActionBurn();return;}if(!clockAnchor||!snapshot?.deadline)return;
- const remaining=remainingMilliseconds(),label=Math.ceil(remaining/1000)+'s',el=document.getElementById('clock'),progress=document.getElementById('phase-progress');
- if(el&&el.textContent!==label)el.textContent=label;
- if(progress)progress.value=remaining/1000;
+ if(!cachedClockEl||!cachedClockEl.isConnected)cachedClockEl=document.getElementById('clock');
+ if(!cachedProgressEl||!cachedProgressEl.isConnected)cachedProgressEl=document.getElementById('phase-progress');
+ const remaining=remainingMilliseconds(),label=Math.ceil(remaining/1000)+'s';
+ if(cachedClockEl&&cachedClockEl.textContent!==label)cachedClockEl.textContent=label;
+ if(cachedProgressEl)cachedProgressEl.value=remaining/1000;
  if(remaining>0)scheduleClock();
 }
 const draftStorageKey='green-impact-statement-draft';
+const actionDraftStorageKey='green-impact-action-draft';
+const entryDraftStorageKey='green-impact-entry-draft';
 const storeKey='green-impact-multiplayer-session';
 const escapeHTML=(v)=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const labelRole=r=>r==='PROTECTOR'?'Người Bảo Vệ':r==='SABOTEUR'?'Người Phá Hoại':'Hòa';
@@ -234,40 +258,69 @@ function showToast(message,kind='error',duration=4700){
  toastTimer=setTimeout(()=>{toast.classList.remove('show');document.body.classList.remove('copy-confirmed');},duration);
 }
 const gameError=e=>showToast(e.message||'Đã xảy ra lỗi');
-const save=()=>{if(session)sessionStorage.setItem(storeKey,JSON.stringify(session));else{sessionStorage.removeItem(storeKey);sessionStorage.removeItem('green-impact-finished-game');}};
+const save=()=>{if(session)safeStorage.set(storeKey,JSON.stringify(session));else{safeStorage.remove(storeKey);safeStorage.remove('green-impact-finished-game');}};
 const statementDraftKey=(game,player)=>[game?.gameId||'',game?.round??'',player?.id||''].join(':');
 function persistStatementDraft(){
  if(!snapshot?.game||snapshot.game.phase!=='DEBATE')return;
  const field=app.querySelector('#statement-text');if(!field)return;
  const player=snapshot.game.myPlayer;
  const draft={key:statementDraftKey(snapshot.game,player),text:field.value,stance:document.getElementById('stance')?.value||'UNSURE',selectionStart:field.selectionStart,selectionEnd:field.selectionEnd,focused:document.activeElement===field};
- statementDraft=draft;try{sessionStorage.setItem(draftStorageKey,JSON.stringify(draft));}catch{}
+ statementDraft=draft;if(compat.storage)safeStorage.set(draftStorageKey,JSON.stringify(draft));else{try{sessionStorage.setItem(draftStorageKey,JSON.stringify(draft));}catch{}}
 }
+function persistActionDraft(){
+ if(!snapshot?.game||snapshot.game.phase!=='BLIND_ACTION'||!app.querySelector('#action-form'))return;
+ const draft={key:statementDraftKey(snapshot.game,snapshot.game.myPlayer),invest:Boolean(document.getElementById('invest')?.checked),bank:document.getElementById('bank')?.value||'NONE',target:document.getElementById('target')?.value||'',amount:document.getElementById('amount')?.value||'1'};
+ actionDraft=draft;safeStorage.set(actionDraftStorageKey,JSON.stringify(draft));
+}
+function clearActionDraft(){actionDraft=null;safeStorage.remove(actionDraftStorageKey);}
 function captureStatementDraft(){
  persistStatementDraft();
- if(snapshot?.game?.phase==='BLIND_ACTION'&&app.querySelector('#action-form')){
-  actionDraft={key:statementDraftKey(snapshot.game,snapshot.game.myPlayer),invest:document.getElementById('invest').checked,bank:document.getElementById('bank').value,target:document.getElementById('target').value,amount:document.getElementById('amount').value};
- }
+ persistActionDraft();
 }
 function restoreActionDraft(game,player){
- if(!actionDraft||actionDraft.key!==statementDraftKey(game,player)||!app.querySelector('#action-form'))return;
- document.getElementById('invest').checked=actionDraft.invest;
- document.getElementById('bank').value=actionDraft.bank;
- document.getElementById('target').value=actionDraft.target;
- document.getElementById('amount').value=actionDraft.amount;
+ const key=statementDraftKey(game,player),form=app.querySelector('#action-form');
+ if(!form)return;
+ let draft=actionDraft;
+ if(!draft||draft.key!==key){try{draft=JSON.parse(safeStorage.get(actionDraftStorageKey)||'null');}catch{draft=null;}}
+ if(!draft||draft.key!==key)return;
+ actionDraft=draft;
+ const investEl=document.getElementById('invest'),bankEl=document.getElementById('bank'),targetEl=document.getElementById('target'),amountEl=document.getElementById('amount');
+ if(investEl)investEl.checked=Boolean(draft.invest);
+ if(bankEl&&['NONE','INSPECT','EXPEL'].includes(draft.bank))bankEl.value=draft.bank;
+ if(targetEl){
+  const validTarget=Array.from(targetEl.options).some(opt=>opt.value===draft.target);
+  if(validTarget)targetEl.value=draft.target;
+  else if(targetEl.options.length)targetEl.selectedIndex=0;
+ }
+ if(amountEl&&Array.from(amountEl.options).some(opt=>opt.value===String(draft.amount)))amountEl.value=String(draft.amount);
 }
 function restoreStatementDraft(game,player){
  const key=statementDraftKey(game,player);let draft=statementDraft;
- if(!draft||draft.key!==key){try{draft=JSON.parse(sessionStorage.getItem(draftStorageKey)||'null');}catch{draft=null;}}
+ if(!draft||draft.key!==key){try{draft=JSON.parse(safeStorage.get(draftStorageKey)||'null');}catch{draft=null;}}
  if(!draft||draft.key!==key)return;
  const field=app.querySelector('#statement-text');if(!field)return;
  field.value=String(draft.text||'');
  updateStatementCounter();
  const stance=document.getElementById('stance');if(stance)stance.value=draft.stance||'UNSURE';
  statementDraft=draft;
- if(draft.focused){field.focus({preventScroll:true});try{field.setSelectionRange(draft.selectionStart??field.value.length,draft.selectionEnd??field.value.length);}catch{}}
+ if(draft.focused){focusEl(field,{preventScroll:true});try{field.setSelectionRange(draft.selectionStart??field.value.length,draft.selectionEnd??field.value.length);}catch{}}
 }
-function clearStatementDraft(){statementDraft=null;try{sessionStorage.removeItem(draftStorageKey);}catch{}}
+function clearStatementDraft(){statementDraft=null;safeStorage.remove(draftStorageKey);}
+function persistEntryDraft(){
+ const c=document.getElementById('create-name'),jc=document.getElementById('join-code'),jn=document.getElementById('join-name');
+ if(!c&&!jc&&!jn)return;
+ safeStorage.set(entryDraftStorageKey,JSON.stringify({createName:c?.value||'',joinCode:jc?.value||'',joinName:jn?.value||''}));
+}
+function restoreEntryDraft(){
+ if(session)return;
+ let d=null;try{d=JSON.parse(safeStorage.get(entryDraftStorageKey)||'null');}catch{}
+ if(!d)return;
+ const c=document.getElementById('create-name'),jc=document.getElementById('join-code'),jn=document.getElementById('join-name');
+ if(c&&!c.value&&d.createName)c.value=d.createName;
+ if(jc&&!jc.value&&d.joinCode&&!invitedRoom)jc.value=d.joinCode;
+ if(jn&&!jn.value&&d.joinName)jn.value=d.joinName;
+}
+function clearEntryDraft(){safeStorage.remove(entryDraftStorageKey);}
 function recoverSession(error){
  if(!session)return;
  cancelActionBurn();
@@ -287,45 +340,159 @@ function handleSessionError(error){if(error?.code==='ROOM_NOT_FOUND'||error?.cod
 const pendingRequests=new Map();
 const api=async(path,data,authenticated=false,keepalive=false)=>{const headers={'Content-Type':'application/json','x-game-result-cache':'1'};if(authenticated){headers.Authorization=`Bearer ${session.token}`;headers['x-room-code']=session.roomCode;}
  const key=JSON.stringify([authenticated?session.playerId:'entry',path,data]);
- const requestId=pendingRequests.get(key)||crypto.randomUUID();pendingRequests.set(key,requestId);
+ const requestId=pendingRequests.get(key)||makeUUID();pendingRequests.set(key,requestId);
  if(pendingRequests.size>20)pendingRequests.delete(pendingRequests.keys().next().value);
- const r=await fetch(path,{method:'POST',headers,body:JSON.stringify({...data,requestId}),keepalive,signal:keepalive?undefined:AbortSignal.timeout(15000)});const value=await r.json().catch(()=>({}));if(r.ok||r.status<500)pendingRequests.delete(key);if(!r.ok){const error=Error(value.message||value.error||`HTTP ${r.status}`);error.code=value.error;error.status=r.status;throw error;}return value;};
+ const timeout=keepalive?{signal:undefined,cleanup(){}}:createTimeout(15000);
+ let r;
+ try{r=await fetch(path,{method:'POST',headers,body:JSON.stringify({...data,requestId}),keepalive,signal:timeout.signal});}
+ catch(err){const error=Error(err?.name==='TimeoutError'||err?.name==='AbortError'?'Hết thời gian chờ máy chủ.':'Không thể kết nối tới máy chủ.');error.code=err?.name==='TimeoutError'?'TIMEOUT':'NETWORK_ERROR';error.isNetwork=true;throw error;}
+ finally{timeout.cleanup();}
+ const value=await r.json().catch(()=>({}));
+ if(r.ok||(r.status>=400&&r.status<500))pendingRequests.delete(key);
+ if(!r.ok){const error=Error(value.message||value.error||`HTTP ${r.status}`);error.code=value.error;error.status=r.status;throw error;}
+ return value;};
 function leaveFinishedRoom(){
  if(endingLeaveSent||!session||snapshot?.transport!=='poll'||snapshot.game?.phase!=='GAME_OVER')return;
  endingLeaveSent=true;
  void api('/api/action',{type:'finish_leave'},true,true).catch(()=>{});
 }
-const readState=async(signal)=>{const current=session;if(!current)return;if(snapshot?.room.code===current.roomCode&&snapshot.game?.phase==='GAME_OVER')return snapshot;const r=await fetch(`/api/state?room=${current.roomCode}`,{headers:{Authorization:`Bearer ${current.token}`,'x-game-result-cache':'1'},cache:'no-store',signal:signal||AbortSignal.timeout(12000)});const value=await r.json().catch(()=>({}));if(!r.ok){if(snapshot?.room.code===current.roomCode&&snapshot.game?.phase==='GAME_OVER')return snapshot;const error=Error(value.message||value.error||'Không thể tải trạng thái phòng');error.code=value.error;error.status=r.status;throw error;}if(session!==current)return;acceptSnapshot(value);return value;};
-const copyRoom=async()=>{const url=`${location.origin}/?room=${session.roomCode}`;try{await navigator.clipboard.writeText(url);showToast('Đã sao chép','success',3000);}catch{gameError({message:'Không thể sao chép. Hãy thử lại.'});}};
+const readState=async(signal)=>{
+ const current=session;if(!current)return;
+ if(snapshot?.room.code===current.roomCode&&snapshot.game?.phase==='GAME_OVER')return snapshot;
+ if(!signal&&inFlightStateRead&&inFlightStateRead.session===current)return inFlightStateRead.promise;
+ const run=(async()=>{
+  const timeout=createTimeout(12000,signal);
+  let r;
+  try{r=await fetch(`/api/state?room=${current.roomCode}`,{headers:{Authorization:`Bearer ${current.token}`,'x-game-result-cache':'1'},cache:'no-store',signal:timeout.signal});}
+  catch(err){const error=Error('Không thể đồng bộ trạng thái phòng.');error.code=err?.name==='AbortError'?'ABORTED':'NETWORK_ERROR';error.isNetwork=true;throw error;}
+  finally{timeout.cleanup();}
+  const value=await r.json().catch(()=>({}));
+  if(!r.ok){
+   if(snapshot?.room.code===current.roomCode&&snapshot.game?.phase==='GAME_OVER')return snapshot;
+   const error=Error(value.message||value.error||'Không thể tải trạng thái phòng');
+   error.code=value.error;error.status=r.status;throw error;
+  }
+  if(session!==current)return;
+  acceptSnapshot(value);return value;
+ })();
+ if(!signal){
+  inFlightStateRead={session:current,promise:run};
+  run.catch(()=>{}).finally(()=>{if(inFlightStateRead?.promise===run)inFlightStateRead=null;});
+ }
+ return run;
+};
+const copyRoom=async()=>{const url=`${location.origin}/?room=${session.roomCode}`;const ok=compat.copyText?await compat.copyText(url):await navigator.clipboard.writeText(url).then(()=>true).catch(()=>false);if(ok)showToast('Đã sao chép','success',3000);else gameError({message:'Không thể sao chép. Hãy thử lại.'});};
+function renderReconnectCard(message){
+ if(snapshot)return;
+ document.body.classList.remove('gi-gameplay','gi-ending','gi-view-entry');
+ document.body.classList.add('gi-view-lobby');
+ app.innerHTML='<section class="card welcome gi-reconnect-card"><h1>Đang kết nối lại phòng...</h1><p>'+escapeHTML(message||'Mất kết nối tạm thời khi tải trạng thái phòng. Ứng dụng sẽ tự động thử lại.')+'</p><div class="actions"><button id="reconnect-retry" type="button" class="primary">Thử kết nối lại</button><button id="return-home" type="button">Về trang đầu</button></div></section>';
+}
+function schedulePendingSync(attempt=0){
+ if(!session||snapshot?.game?.phase==='GAME_OVER')return;
+ clearTimeout(pendingSyncTimer);
+ const wait=Math.min(1000*Math.pow(1.6,attempt),8000);
+ pendingSyncTimer=setTimeout(async()=>{
+  pendingSyncTimer=0;
+  if(!session||snapshot?.game?.phase==='GAME_OVER')return;
+  try{await readState();}
+  catch(err){
+   if(err?.code==='ROOM_NOT_FOUND'||err?.code==='UNAUTHORIZED'){recoverSession(err);return;}
+   schedulePendingSync(attempt+1);
+  }
+ },wait);
+}
 function onSession(s) {
  const url=new URL(location.href);
  if(url.searchParams.has('room')&&url.searchParams.get('room')!==s.roomCode){
   url.searchParams.set('room',s.roomCode);
   history.replaceState(history.state,'',url);
  }
- session=s;save();app.innerHTML='';try{const result=JSON.parse(sessionStorage.getItem('green-impact-finished-game')||'null');if(result?.roomCode===s.roomCode&&result.playerId===s.playerId&&result.view?.game?.phase==='GAME_OVER'){acceptSnapshot(result.view);return;}}catch{}if(s.transport==='poll')connectPoll();else readState().then(value=>{if(session!==s||value?.game?.phase==='GAME_OVER')return;if(value?.transport==='poll'){s.transport='poll';save();connectPoll();}else connectStream();}).catch(handleSessionError);}
+ clearEntryDraft();
+ session=s;save();app.innerHTML='';streamFailures=0;
+ try{const result=JSON.parse(safeStorage.get('green-impact-finished-game')||'null');if(result?.roomCode===s.roomCode&&result.playerId===s.playerId&&result.view?.game?.phase==='GAME_OVER'){acceptSnapshot(result.view);return;}}catch{}
+ if(s.transport==='poll')connectPoll();
+ else readState().then(value=>{
+  if(session!==s||value?.game?.phase==='GAME_OVER')return;
+  if(value?.transport==='poll'){s.transport='poll';save();connectPoll();}
+  else connectStream();
+ }).catch(err=>{
+  if(session!==s)return;
+  if(err?.code==='ROOM_NOT_FOUND'||err?.code==='UNAUTHORIZED'){recoverSession(err);return;}
+  statusEl.textContent='Đang kết nối lại';
+  document.body.dataset.connectionState='reconnecting';
+  renderReconnectCard(err?.message);
+  gameError(err);
+  connectPoll();
+ });
+}
 async function connectPoll(){
  if(snapshot?.game?.phase==='GAME_OVER')return;
- aborter?.abort();const active=new AbortController();aborter=active;let backoff=1500;statusEl.textContent='Đang kết nối';
+ aborter?.abort();const active=typeof AbortController==='function'?new AbortController():{signal:{aborted:false,addEventListener(){}},abort(){this.signal.aborted=true;}};
+ aborter=active;let backoff=1500;statusEl.textContent='Đang kết nối';
  active.signal.addEventListener('abort',()=>clearTimeout(active.pollTimer),{once:true});
  const poll=async()=>{
   if(active.signal.aborted||!session)return;
-  try{await readState(AbortSignal.any([active.signal,AbortSignal.timeout(12000)]));if(active.signal.aborted)return;statusEl.textContent='● Trực tuyến';backoff=1500;}
-  catch(error){if(active.signal.aborted)return;if(error.code==='UNAUTHORIZED'||error.code==='ROOM_NOT_FOUND'){recoverSession(error);return;}statusEl.textContent='Đang kết nối lại';backoff=Math.min(backoff*2,15000);}
+  try{
+   await readState(active.signal);
+   if(active.signal.aborted)return;
+   if(!pendingSyncNotice){statusEl.textContent='● Trực tuyến';document.body.dataset.connectionState='online';}
+   backoff=1500;
+  }catch(error){
+   if(active.signal.aborted)return;
+   if(error.code==='UNAUTHORIZED'||error.code==='ROOM_NOT_FOUND'){recoverSession(error);return;}
+   if(!snapshot)renderReconnectCard(error.message);
+   statusEl.textContent=pendingSyncNotice?'Đã nhận lệnh · Đang đồng bộ':(navigator.onLine===false?'● Mất kết nối mạng':'Đang kết nối lại');
+   document.body.dataset.connectionState=navigator.onLine===false?'offline':'reconnecting';
+   backoff=Math.min(backoff*2,15000);
+  }
   if(active.signal.aborted||!session)return;
   const interval=document.hidden?Math.max(backoff,10000):backoff;
   active.pollTimer=setTimeout(poll,interval+Math.random()*250);
  };
  await poll();
 }
-async function connectStream(){if(!session)return;aborter?.abort();aborter=new AbortController();const active=aborter;statusEl.textContent='Đang kết nối';try{
- const res=await fetch(`/api/stream?room=${session.roomCode}`,{signal:active.signal,headers:{Authorization:`Bearer ${session.token}`},cache:'no-store'});
- if(!res.ok){const value=await res.json().catch(()=>({}));const error=Error(value.message||value.error||'Mất kết nối tới phòng');error.code=value.error;error.status=res.status;throw error;}delay=750;statusEl.textContent='● Trực tuyến';
- let buffer='';const reader=res.body.getReader();const decoder=new TextDecoder();
- while(true){const {done,value}=await reader.read();if(done)break;buffer+=decoder.decode(value,{stream:true});let i;
- while((i=buffer.indexOf('\n\n'))>=0){const part=buffer.slice(0,i).replace(/\r/g,'');buffer=buffer.slice(i+2);const event=part.match(/^event: (.+)$/m)?.[1];const data=part.match(/^data: (.+)$/m)?.[1];if(event==='kicked'){recoverSession({code:'KICKED'});return;}if(event==='snapshot'&&data){acceptSnapshot(JSON.parse(data));}if(event==='superseded'){statusEl.textContent='Đã mở ở thiết bị khác';active.abort();return;}}}
- }catch(e){if(!active.signal.aborted){if(e.code==='ROOM_NOT_FOUND'||e.code==='UNAUTHORIZED'){recoverSession(e);return;}statusEl.textContent='● Mất kết nối';console.error(e);}}
- if(!active.signal.aborted&&session){statusEl.textContent='Đang kết nối lại';setTimeout(()=>{if(session&&aborter===active)connectStream()},delay);delay=Math.min(delay*1.8,9000);}
+async function connectStream(){
+ if(!session||snapshot?.game?.phase==='GAME_OVER')return;
+ aborter?.abort();const active=typeof AbortController==='function'?new AbortController():{signal:{aborted:false,addEventListener(){}},abort(){this.signal.aborted=true;}};
+ aborter=active;statusEl.textContent='Đang kết nối';
+ active.signal.addEventListener('abort',()=>clearTimeout(active.retryTimer),{once:true});
+ let receivedFrame=false;
+ try{
+  const res=await fetch(`/api/stream?room=${session.roomCode}`,{signal:active.signal,headers:{Authorization:`Bearer ${session.token}`},cache:'no-store'});
+  if(!res.ok){const value=await res.json().catch(()=>({}));const error=Error(value.message||value.error||'Mất kết nối tới phòng');error.code=value.error;error.status=res.status;throw error;}
+  if(!canStream(res)){
+   if(session&&aborter===active){session.transport='poll';save();connectPoll();}
+   return;
+  }
+  delay=750;streamFailures=0;
+  if(!pendingSyncNotice){statusEl.textContent='● Trực tuyến';document.body.dataset.connectionState='online';}
+  let buffer='';const reader=res.body.getReader();const decoder=new TextDecoder();
+  while(true){
+   const {done,value}=await reader.read();if(done)break;
+   buffer+=decoder.decode(value,{stream:true});let i;
+   while((i=buffer.indexOf('\n\n'))>=0){
+    const part=buffer.slice(0,i).replace(/\r/g,'');buffer=buffer.slice(i+2);
+    const event=part.match(/^event: (.+)$/m)?.[1];const data=part.match(/^data: (.+)$/m)?.[1];
+    if(event==='kicked'){recoverSession({code:'KICKED'});return;}
+    if(event==='snapshot'&&data){receivedFrame=true;acceptSnapshot(JSON.parse(data));}
+    if(event==='superseded'){statusEl.textContent='Đã mở ở thiết bị khác';active.abort();return;}
+   }
+  }
+ }catch(e){
+  if(!active.signal.aborted){
+   if(e.code==='ROOM_NOT_FOUND'||e.code==='UNAUTHORIZED'){recoverSession(e);return;}
+   if(!receivedFrame)streamFailures++;
+   statusEl.textContent=pendingSyncNotice?'Đã nhận lệnh · Đang đồng bộ':(navigator.onLine===false?'● Mất kết nối mạng':'● Mất kết nối');
+   document.body.dataset.connectionState=navigator.onLine===false?'offline':'reconnecting';
+  }
+ }
+ if(!active.signal.aborted&&session&&snapshot?.game?.phase!=='GAME_OVER'){
+  if(streamFailures>=3){connectPoll();return;}
+  statusEl.textContent=pendingSyncNotice?'Đã nhận lệnh · Đang đồng bộ':'Đang kết nối lại';
+  const wait=delay;delay=Math.min(delay*1.8,9000);
+  active.retryTimer=setTimeout(()=>{if(session&&aborter===active)connectStream();},wait);
+ }
 }
 function clearKickState(){kickConfirmationId=null;kickSubmittingId=null;for(const effect of kickEffects.values())clearTimeout(effect.timer);kickEffects.clear();}
 function rememberKick(player,roomCode,transient,index=0){
@@ -350,7 +517,7 @@ function refreshPlayerLists(){
 }
 function eliminationKey(s,id){return s.room.code+':'+s.game.gameId+':'+id;}
 function clearEliminationState(flush){
- clearTimeout(eliminationTimer);eliminationEffects.clear();const held=eliminationHold;eliminationHold=null;app.inert=false;
+ clearTimeout(eliminationTimer);eliminationEffects.clear();const held=eliminationHold;eliminationHold=null;setAppInert(false);
  const announcement=document.getElementById('elimination-announcement');if(announcement)announcement.textContent='';
  if(flush&&snapshot){if(held){render();}else refreshPlayerLists();}
 }
@@ -359,7 +526,7 @@ function rememberEliminations(previous,current){
  if(document.hidden||!before||!next||previous.room.code!==current.room.code||before.gameId!==next.gameId||before.round!==next.round||!['REVEAL','GAME_OVER'].includes(next.phase)||(next.phase==='GAME_OVER'&&!app.querySelector('.gi-area-players'))){
   clearEliminationState(false);return [];
  }
- const latest=next.history.at(-1),ids=latest?.round===next.round?new Set(latest.expelledPlayerIds||[]):new Set(),added=[];
+ const latest=lastItem(next.history),ids=latest?.round===next.round?new Set(latest.expelledPlayerIds||[]):new Set(),added=[];
  for(const player of next.players){
   const old=before.players.find(peer=>peer.id===player.id),member=current.room.players.find(peer=>peer.id===player.id),key=eliminationKey(current,player.id);
   if(member?.removed){eliminationEffects.delete(key);continue;}
@@ -388,7 +555,7 @@ function playEliminationEffects(){
  let announcement=document.getElementById('elimination-announcement');if(!announcement){announcement=document.createElement('div');announcement.id='elimination-announcement';announcement.className='gi-elimination-announcement';announcement.setAttribute('role','status');document.body.appendChild(announcement);}
  announcement.textContent=pending.map(effect=>effect.name).join(', ')+' đã bị trục xuất.';
  clearTimeout(eliminationTimer);eliminationTimer=setTimeout(()=>{
-  const held=eliminationHold;eliminationHold=null;eliminationEffects.clear();app.inert=false;
+  const held=eliminationHold;eliminationHold=null;eliminationEffects.clear();setAppInert(false);
   if(!snapshot)return;
   if(held){render();applyKickEffects();if(!document.hidden)showPhaseTransition(held.previous,snapshot);}
   else refreshPlayerLists();
@@ -450,13 +617,19 @@ function updateGameInPlace(previous,current){
  if(!before||!next||next.phase==='GAME_OVER'||previous.room.code!==current.room.code||!app.querySelector('.gi-game-grid'))return false;
  // These fields determine the board, form and available targets. A change to any
  // of them still uses the complete renderer; peer readiness/presence does not.
- const structure=s=>({
-  room:[s.room.code,s.room.hostId,s.room.maxPlayers,s.room.players.map(({online,...member})=>member)],
-  game:{...s.game,currentStatements:undefined,discussionSkip:undefined,
-   players:s.game.players.map(({hasStatement,hasLockedAction,...player})=>player)},
-  ownReadiness:s.game.players.find(player=>player.id===s.game.myPlayer.id)
- });
- if(JSON.stringify(structure(previous))!==JSON.stringify(structure(current)))return false;
+ const sameMembers=(a,b)=>a.length===b.length&&a.every((m,i)=>m.id===b[i].id&&m.name===b[i].name&&Boolean(m.removed)===Boolean(b[i].removed)&&m.avatarId===b[i].avatarId);
+ const samePlayers=(a,b)=>a.length===b.length&&a.every((p,i)=>p.id===b[i].id&&p.isAlive===b[i].isAlive&&p.coins===b[i].coins&&p.role===b[i].role&&p.eliminatedReason===b[i].eliminatedReason);
+ const sameOwn=(a,b)=>{
+  if(!a||!b)return a===b;
+  if(a.id!==b.id||a.coins!==b.coins||a.isAlive!==b.isAlive||a.role!==b.role)return false;
+  if(Boolean(a.lockedAction)!==Boolean(b.lockedAction))return false;
+  if((a.inspections?.length||0)!==(b.inspections?.length||0))return false;
+  return true;
+ };
+ if(previous.room.hostId!==current.room.hostId||previous.room.maxPlayers!==current.room.maxPlayers||!sameMembers(previous.room.players,current.room.players))return false;
+ if(before.gameId!==next.gameId||before.round!==next.round||before.phase!==next.phase||before.roundLimit!==next.roundLimit||!sameProject(before.project,next.project)||(before.history?.length||0)!==(next.history?.length||0)||!samePlayers(before.players,next.players)||!sameOwn(before.myPlayer,next.myPlayer))return false;
+ const prevSelf=before.players.find(p=>p.id===before.myPlayer.id),nextSelf=next.players.find(p=>p.id===next.myPlayer.id);
+ if(Boolean(prevSelf?.hasStatement)!==Boolean(nextSelf?.hasStatement)||Boolean(prevSelf?.hasLockedAction)!==Boolean(nextSelf?.hasLockedAction))return false;
  const members=new Map(current.room.players.map(player=>[player.id,player]));
  const peers=new Map(next.players.map(player=>[player.id,player]));
  for(const row of app.querySelectorAll('.gi-area-players .person[data-player-id]')){
@@ -475,7 +648,7 @@ function updateGameInPlace(previous,current){
   const rows=new Map([...list.children].map(row=>[row.dataset.playerId,row]));
   for(const [index,statement] of next.currentStatements.entries()){
    let row=rows.get(statement.playerId);
-   if(!row||JSON.stringify(oldStatements.get(statement.playerId))!==JSON.stringify(statement)){
+   const prevStmt=oldStatements.get(statement.playerId);if(!row||!prevStmt||prevStmt.stance!==statement.stance||prevStmt.text!==statement.text){
     const template=document.createElement('template');template.innerHTML=statementMarkup(statement,members);
     const fresh=template.content.firstElementChild;if(row)row.replaceWith(fresh);row=fresh;
    }
@@ -484,9 +657,11 @@ function updateGameInPlace(previous,current){
   }
   for(const row of rows.values())row.remove();
  }
- if(JSON.stringify(before.discussionSkip)!==JSON.stringify(next.discussionSkip)){
+ const bs=before.discussionSkip,ns=next.discussionSkip;
+ if((!bs&&ns)||(bs&&!ns)||(bs&&ns&&(bs.voted!==ns.voted||bs.count!==ns.count||bs.required!==ns.required||bs.complete!==ns.complete))){
   const skip=app.querySelector('#skip-discussion');if(skip)skip.outerHTML=discussionSkipButton(next);
  }
+ syncLayoutClasses();
  return true;
 }
 function updateLobbyInPlace(previous,current){
@@ -511,18 +686,32 @@ function updateLobbyInPlace(previous,current){
  }
  return true;
 }
+function syncLayoutClasses(){
+ const entry=Boolean(document.getElementById('form-create'));
+ const lobby=Boolean(app.querySelector('.lobby'));
+ document.body.classList.toggle('gi-view-entry',entry);
+ document.body.classList.toggle('gi-view-lobby',lobby);
+ const lm=app.querySelector('.lobby-members');
+ if(lm){const pc=lm.querySelectorAll('.person').length;lm.classList.toggle('gi-lobby-two',pc>=2);lm.classList.toggle('gi-lobby-many',pc>=3);}
+ const hasForm=Boolean(app.querySelector('#statement,#action-form'));
+ const ap=app.querySelector('.gi-action-panel');if(ap)ap.classList.toggle('gi-has-form',hasForm);
+ const aa=app.querySelector('.gi-area-actions');if(aa)aa.classList.toggle('gi-has-form',hasForm);
+ const cc=app.querySelector('.gi-center-column');if(cc)cc.classList.toggle('gi-has-form',hasForm);
+ const disc=app.querySelector('.gi-area-discussion');
+ if(disc){const h=disc.querySelector('.card:first-child>.hist');disc.classList.toggle('gi-hist-empty',Boolean(h&&!h.children.length));}
+}
 function render(previous){if(!snapshot||!session)return;const s=snapshot;const me=s.game?.myPlayer;const host=s.room.hostId===(me?.id||session.playerId);
- if(updateLobbyInPlace(previous,s)||updateGameInPlace(previous,s))return;
+ if(updateLobbyInPlace(previous,s)||updateGameInPlace(previous,s)){syncLayoutClasses();return;}
  document.body.classList.toggle('gi-gameplay',Boolean(s.game)&&s.game.phase!=='GAME_OVER');
  document.body.classList.toggle('gi-ending',s.game?.phase==='GAME_OVER');
- if(!s.game){clearStatementDraft();app.innerHTML=`<section class="grid lobby"><div class="column"><div class="card lobby-invite"><span class="eyebrow">Phòng chờ<svg class="lobby-title-stroke" viewBox="0 0 188 16" aria-hidden="true"><path d="M2 9C45 3 99 2 185 7M16 14C61 8 114 9 164 11"/></svg></span><h1>Phòng ${escapeHTML(s.room.code)}</h1><p>Mời bạn bè vào phòng trước khi bắt đầu ván.</p><div class="code mono">${escapeHTML(s.room.code)}</div><div class="actions"><button id="copy" class="primary">Sao chép link mời</button>${host?`<button id="start">Bắt đầu ván</button>`:'<span class="note">Đợi chủ phòng bắt đầu…</span>'}</div></div><div class="card lobby-members"><h2>Người chơi (${s.room.players.length}${s.room.maxPlayers?' / '+s.room.maxPlayers:''})</h2><div class="people" tabindex="0" role="region" aria-label="Danh sách thành viên">${playerList(s)}</div>${lobbyExpeditionArt()}</div></div><div class="column"><div class="card lobby-rules"><h2>Cách chơi</h2><p>Mỗi người nhận một vai trò bí mật và 2 xu khi bắt đầu. Thảo luận tối đa 10 dự án, rồi chọn đầu tư 1 xu hoặc giữ lại. Bạn cũng có thể kiểm chứng vai trò (3 xu) hoặc góp xu trục xuất người chơi (cần tổng cộng 5 xu).</p><button type="button" id="rules-open" class="rules-open" data-open-rules aria-haspopup="dialog" aria-controls="rules-dialog"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M12 6c-3-2-6-2-9-1v15c3-1 6-1 9 1 3-2 6-2 9-1V5c-3-1-6-1-9 1Zm0 0v15"/></svg><span>Xem toàn bộ luật chơi</span></button><button id="leave" >Rời phòng</button></div></div></section>`;return;}
- const g=s.game;const latest=g.history.at(-1);let content='';
+ if(!s.game){clearStatementDraft();clearActionDraft();app.innerHTML=`<section class="grid lobby"><div class="column"><div class="card lobby-invite"><span class="eyebrow">Phòng chờ<svg class="lobby-title-stroke" viewBox="0 0 188 16" aria-hidden="true"><path d="M2 9C45 3 99 2 185 7M16 14C61 8 114 9 164 11"/></svg></span><h1>Phòng ${escapeHTML(s.room.code)}</h1><p>Mời bạn bè vào phòng trước khi bắt đầu ván.</p><div class="code mono">${escapeHTML(s.room.code)}</div><div class="actions"><button id="copy" class="primary">Sao chép link mời</button>${host?`<button id="start">Bắt đầu ván</button>`:'<span class="note">Đợi chủ phòng bắt đầu…</span>'}</div></div><div class="card lobby-members"><h2>Người chơi (${s.room.players.length}${s.room.maxPlayers?' / '+s.room.maxPlayers:''})</h2><div class="people" tabindex="0" role="region" aria-label="Danh sách thành viên">${playerList(s)}</div>${lobbyExpeditionArt()}</div></div><div class="column"><div class="card lobby-rules"><h2>Cách chơi</h2><p>Mỗi người nhận một vai trò bí mật và 2 xu khi bắt đầu. Thảo luận tối đa 10 dự án, rồi chọn đầu tư 1 xu hoặc giữ lại. Bạn cũng có thể kiểm chứng vai trò (3 xu) hoặc góp xu trục xuất người chơi (cần tổng cộng 5 xu).</p><button type="button" id="rules-open" class="rules-open" data-open-rules aria-haspopup="dialog" aria-controls="rules-dialog"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M12 6c-3-2-6-2-9-1v15c3-1 6-1 9 1 3-2 6-2 9-1V5c-3-1-6-1-9 1Zm0 0v15"/></svg><span>Xem toàn bộ luật chơi</span></button><button id="leave" >Rời phòng</button></div></div></section>`;return;}
+ const g=s.game;const latest=lastItem(g.history);let content='';
  if(g.phase==='GAME_OVER'&&window.GreenTrapEnding){
   peopleOpen=false;document.body.classList.remove('gi-drawer-open');clearStatementDraft();actionDraft=null;
   app.innerHTML=window.GreenTrapEnding.render(s,playerList(s));window.GreenTrapEnding.enhance(app);document.getElementById('ending-title')?.focus({preventScroll:true});return;
  }
  if(g.phase==='DEBATE'){
- content=`${!me.isAlive?'<p class="note">Bạn đã bị loại và đang theo dõi trận.</p>':g.players.find(p=>p.id===me.id)?.hasStatement?'<div class="note">Đã gửi ý kiến. Chờ hết thời gian thảo luận.</div>':`<form id="statement"><label class="gi-stance-select">Quan điểm<select id="stance"><option value="UNSURE">Chưa chắc chắn</option><option value="SUPPORT">Ủng hộ</option><option value="OPPOSE">Phản đối</option></select></label><label>Lý do<textarea id="statement-text" maxlength="500" required placeholder="Ví dụ: dự án cần làm rõ tác động tới hệ sinh thái..."></textarea></label><span class="gi-statement-counter" id="statement-counter">0 / 500</span><button type="submit" class="primary">Gửi ý kiến công khai</button></form><dialog id="statement-choice" class="gi-statement-choice" aria-labelledby="statement-choice-title"><h2 id="statement-choice-title">Quan điểm của bạn?</h2><div class="gi-stance-choices" role="group" aria-label="Chọn quan điểm"><button type="button" data-stance="SUPPORT" aria-pressed="false">Ủng hộ</button><button type="button" data-stance="UNSURE" aria-pressed="true">Chưa chắc</button><button type="button" data-stance="OPPOSE" aria-pressed="false">Phản đối</button></div><div class="gi-choice-actions"><button type="button" id="edit-statement">Sửa ý kiến</button><button type="button" id="confirm-statement" class="primary">Gửi ý kiến</button></div></dialog>`}`;
+ content=`${!me.isAlive?'<p class="note">Bạn đã bị loại và đang theo dõi trận.</p>':g.players.find(p=>p.id===me.id)?.hasStatement?'<div class="note">Đã gửi ý kiến. Chờ hết thời gian thảo luận.</div>':`<form id="statement"><label class="gi-stance-select">Quan điểm<select id="stance"><option value="UNSURE">Chưa chắc chắn</option><option value="SUPPORT">Ủng hộ</option><option value="OPPOSE">Phản đối</option></select></label><label class="gi-statement-reason-label">Lý do<textarea id="statement-text" maxlength="500" required placeholder="Ví dụ: dự án cần làm rõ tác động tới hệ sinh thái..."></textarea></label><span class="gi-statement-counter" id="statement-counter">0 / 500</span><button type="submit" class="primary">Gửi ý kiến công khai</button></form><dialog id="statement-choice" class="gi-statement-choice" aria-labelledby="statement-choice-title"><h2 id="statement-choice-title">Quan điểm của bạn?</h2><div class="gi-stance-choices" role="group" aria-label="Chọn quan điểm"><button type="button" data-stance="SUPPORT" aria-pressed="false">Ủng hộ</button><button type="button" data-stance="UNSURE" aria-pressed="true">Chưa chắc</button><button type="button" data-stance="OPPOSE" aria-pressed="false">Phản đối</button></div><div class="gi-choice-actions"><button type="button" id="edit-statement">Sửa ý kiến</button><button type="button" id="confirm-statement" class="primary">Gửi ý kiến</button></div></dialog>`}`;
  }else if(g.phase==='BLIND_ACTION'){
  content=!me.isAlive?'<div class="note">Bạn đang quan sát, không thể thực hiện hành động.</div>':me.lockedAction?'<div class="note">Đã chốt hành động: '+(me.lockedAction.invest?'đầu tư 1 xu':'không đầu tư')+' · '+(me.lockedAction.bankAction.type==='NONE'?'không dùng hành động bổ sung':me.lockedAction.bankAction.type==='INSPECT'?'kiểm chứng vai trò':'góp '+me.lockedAction.bankAction.amount+' xu trục xuất')+'. Chờ công bố kết quả.</div>':`<form id="action-form"><label class="choice"><input type="checkbox" id="invest"> Đầu tư 1 xu vào dự án</label><label>Hành động bổ sung<select id="bank"><option value="NONE">Không dùng</option><option value="INSPECT">Kiểm chứng vai trò (3 xu)</option><option value="EXPEL">Góp xu trục xuất người chơi (1–5 xu)</option></select></label><div id="bank-details" class="hidden"><label>Mục tiêu<select id="target">${g.players.filter(p=>p.isAlive&&p.id!==me.id).map(p=>`<option value="${escapeHTML(p.id)}">${escapeHTML(s.room.players.find(x=>x.id===p.id)?.name||p.id)}</option>`).join('')}</select></label><label id="amount-row" class="hidden">Số xu góp trục xuất<select id="amount">${[1,2,3,4,5].map(n=>`<option value="${n}">${n} xu</option>`).join('')}</select></label></div><p id="action-cost" class="note" role="status"></p><button id="lock-action" type="submit" class="primary">Chốt hành động</button></form>`;
  }else if(g.phase==='REVEAL'){
@@ -536,10 +725,10 @@ function render(previous){if(!snapshot||!session)return;const s=snapshot;const m
   const members=new Map(s.room.players.map(player=>[player.id,player]));
   const discussion=statements.map(statement=>statementMarkup(statement,members)).join('');
  app.innerHTML=`
- <div class="gi-mobile-topbar"><div class="gi-top-wallet"><picture class="gi-brand-picture"><source type="image/webp" srcset="/brand/green-coin.webp"><img src="/brand/green-coin.png" alt="" width="24" height="24"></picture><b>${me.coins}</b><span>xu</span></div><button id="mobile-show-role" type="button" aria-label="Nhấn giữ để xem vai trò" aria-describedby="mobile-role-value" aria-pressed="false"><svg viewBox="0 0 64 64" aria-hidden="true"><path d="M5 32c7-11 17-17 27-17s20 6 27 17c-7 11-17 17-27 17S12 43 5 32Z"/><circle cx="32" cy="32" r="10"/></svg></button><span id="mobile-role-value" role="status" data-role="${escapeHTML(me.role)}" hidden></span><span class="gi-round-chip">Lượt ${g.round} / ${g.roundLimit}</span><button type="button" class="tutorial-mobile-open" data-tutorial-open aria-label="Xem video hướng dẫn giai đoạn hiện tại" aria-haspopup="dialog" aria-controls="tutorial-dialog"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="m9 5 11 7-11 7Z"/><path d="M4 5v14"/></svg></button></div>
+ <div class="gi-mobile-topbar"><div class="gi-top-wallet"><picture class="gi-brand-picture"><source type="image/webp" srcset="/brand/green-coin.webp"><img src="/brand/green-coin.png" alt="" width="24" height="24" decoding="async"></picture><b>${me.coins}</b><span>xu</span></div><button id="mobile-show-role" type="button" aria-label="Nhấn giữ để xem vai trò" aria-describedby="mobile-role-value" aria-pressed="false"><svg viewBox="0 0 64 64" aria-hidden="true"><path d="M5 32c7-11 17-17 27-17s20 6 27 17c-7 11-17 17-27 17S12 43 5 32Z"/><circle cx="32" cy="32" r="10"/></svg></button><span id="mobile-role-value" role="status" data-role="${escapeHTML(me.role)}" hidden></span><span class="gi-round-chip">Lượt ${g.round} / ${g.roundLimit}</span><button type="button" class="tutorial-mobile-open" data-tutorial-open aria-label="Xem video hướng dẫn giai đoạn hiện tại" aria-haspopup="dialog" aria-controls="tutorial-dialog"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="m9 5 11 7-11 7Z"/><path d="M4 5v14"/></svg></button></div>
  <div class="gi-game-grid" data-game-layout="four-areas">
   <header class="card gi-phase-header">
-   <div class="gi-mobile-wallet"><picture class="gi-brand-picture"><source type="image/webp" srcset="/brand/green-coin.webp"><img class="gi-coin-icon" src="/brand/green-coin.png" alt="" width="28" height="28"></picture> ${me.coins} xu</div>
+   <div class="gi-mobile-wallet"><picture class="gi-brand-picture"><source type="image/webp" srcset="/brand/green-coin.webp"><img class="gi-coin-icon" src="/brand/green-coin.png" alt="" width="28" height="28" decoding="async"></picture> ${me.coins} xu</div>
    <div class="flex"><span class="phase">${escapeHTML(phaseText[g.phase].toUpperCase())} · LƯỢT ${g.round}/${g.roundLimit}</span>${timer(s)}</div>
    ${g.phase!=='GAME_OVER'?'<progress id="phase-progress" max="'+phaseSeconds[g.phase]+'" value="'+remainingMilliseconds()/1000+'" aria-label="Thời gian còn lại"></progress>':''}
    <div class="flex muted"><span>Bảo vệ: ${g.approvedProtectorCount}</span><span>Phá hoại: ${g.approvedSaboteurCount}</span></div>
@@ -554,11 +743,11 @@ function render(previous){if(!snapshot||!session)return;const s=snapshot;const m
   </section>
   <div class="gi-center-column">
   <section class="gi-area-actions" aria-label="Hồ sơ và hành động cá nhân">
-   <div class="card gi-profile-panel${me.inspections?.length?' gi-has-inspections':''}"><div class="flex"><h2>Hồ sơ cá nhân</h2><span class="coins"><picture class="gi-brand-picture"><source type="image/webp" srcset="/brand/green-coin.webp"><img class="gi-coin-icon" src="/brand/green-coin.png" alt="" width="28" height="28"></picture> ${me.coins}</span></div><p><b>${escapeHTML(me.name)}</b> · ${me.isAlive?'Còn trong ván':'Đã bị loại'}</p>
+   <div class="card gi-profile-panel${me.inspections?.length?' gi-has-inspections':''}"><div class="flex"><h2>Hồ sơ cá nhân</h2><span class="coins"><picture class="gi-brand-picture"><source type="image/webp" srcset="/brand/green-coin.webp"><img class="gi-coin-icon" src="/brand/green-coin.png" alt="" width="28" height="28" decoding="async"></picture> ${me.coins}</span></div><p><b>${escapeHTML(me.name)}</b> · ${me.isAlive?'Còn trong ván':'Đã bị loại'}</p>
     <div id="role" class="note" data-role="${escapeHTML(me.role)}">Vai trò của bạn: <b id="role-value">••••••</b><button id="show-role" type="button" aria-label="Nhấn giữ để xem thẻ vai trò"><svg viewBox="0 0 64 64" aria-hidden="true"><path d="M5 32c7-11 17-17 27-17s20 6 27 17c-7 11-17 17-27 17S12 43 5 32Z"/><circle cx="32" cy="32" r="10"/></svg><span>Nhấn giữ để xem</span></button></div>
     ${me.inspections?.length?'<div class="rule"><h3>Kết quả kiểm chứng</h3>'+me.inspections.map(x=>'<p class="tiny gi-inspection-result" data-inspection-round="'+x.round+'" data-inspection-target="'+escapeHTML(x.targetId)+'" data-inspection-role="'+escapeHTML(x.revealedRole)+'"><span class="gi-inspection-eye" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/></svg></span><span>Lượt '+x.round+': <b>'+escapeHTML(s.room.players.find(p=>p.id===x.targetId)?.name)+'</b> — <strong>'+escapeHTML(labelRole(x.revealedRole))+'</strong></span></p>').join('')+'</div>':''}
    </div>
-   <div class="card gi-action-panel"><div class="gi-desktop-wallet"><picture class="gi-brand-picture"><source type="image/webp" srcset="/brand/green-coin.webp"><img src="/brand/green-coin.png" alt="" width="112" height="112"></picture><strong>${me.coins} xu</strong></div><h2 data-phase="${g.phase}"${g.phase==='DEBATE'?' class="gi-discussion-title"':''}>${escapeHTML(phaseText[g.phase])}</h2>${content}</div>
+   <div class="card gi-action-panel"><div class="gi-desktop-wallet"><picture class="gi-brand-picture"><source type="image/webp" srcset="/brand/green-coin.webp"><img src="/brand/green-coin.png" alt="" width="112" height="112" decoding="async"></picture><strong>${me.coins} xu</strong></div><h2 data-phase="${g.phase}"${g.phase==='DEBATE'?' class="gi-discussion-title"':''}>${escapeHTML(phaseText[g.phase])}</h2>${content}</div>
   </section>
   <section class="gi-area-discussion" aria-label="Ý kiến công khai">
    <div class="card"><h2 class="gi-discussion-heading"><span>Ý kiến trong phòng</span>${g.phase==='DEBATE'?discussionSkipButton(g):''}</h2><div class="hist">${discussion}</div></div>
@@ -569,7 +758,8 @@ function render(previous){if(!snapshot||!session)return;const s=snapshot;const m
  <button id="players-backdrop" class="gi-players-backdrop" type="button" aria-label="Đóng danh sách người chơi" ${peopleOpen?'':'hidden'}></button><button id="toggle-players" class="gi-toggle-players" aria-controls="players-panel" aria-expanded="${peopleOpen}"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-4M16 3a4 4 0 0 1 0 8"/></svg><span>Hội đồng · ${s.room.players.length}</span></button>`;
  if(peopleOpen)setPlayersOpen(true,false);
  if(g.phase==='DEBATE'&&me.isAlive&&!g.players.find(p=>p.id===me.id)?.hasStatement)restoreStatementDraft(g,me);else clearStatementDraft();
- if(g.phase==='BLIND_ACTION'&&!me.lockedAction){restoreActionDraft(g,me);wireBank();}else actionDraft=null;
+ if(g.phase==='BLIND_ACTION'&&!me.lockedAction){restoreActionDraft(g,me);wireBank();}else clearActionDraft();
+ syncLayoutClasses();
 }
 function wireBank(){
  const bank=document.getElementById('bank'),form=document.getElementById('action-form');if(!bank||!form)return;
@@ -582,7 +772,7 @@ function wireBank(){
   document.getElementById('lock-action').disabled=requesting||cost>available;
   window.GreenTrapActionFX?.preview(snapshot,Boolean(event));
  };
- form.onchange=update;update();
+ form.onchange=e=>{update();if(e)persistActionDraft();};form.oninput=()=>{persistActionDraft();};update();
 }
 
 async function act(type,payload){
@@ -590,13 +780,38 @@ async function act(type,payload){
  requesting=true;
  const finishMotion=type==='submit'?window.GreenTrapMotion?.pending(app.querySelector('#statement button[type=submit],#lock-action')):null;
  let confirmed=false;
- try{await api('/api/action',{type,...(type==='kick'?{targetId:payload.targetId}:{payload}),...(['submit','next','skip_discussion'].includes(type)?{context:{gameId:snapshot.game.gameId,round:snapshot.game.round,phase:snapshot.game.phase}}:{})},true);if(type!=='leave')await readState();confirmed=true;return true;}
- catch(e){handleSessionError(e);return false;}
- finally{finishMotion?.(confirmed);requesting=false;wireBank();}
+ try{
+  try{
+   await api('/api/action',{type,...(type==='kick'?{targetId:payload.targetId}:{payload}),...(['submit','next','skip_discussion'].includes(type)?{context:{gameId:snapshot.game.gameId,round:snapshot.game.round,phase:snapshot.game.phase}}:{})},true);
+   confirmed=true;
+  }catch(e){
+   if(e?.code==='ROOM_NOT_FOUND'||e?.code==='UNAUTHORIZED'){recoverSession(e);return false;}
+   if(e?.isNetwork||(e?.status>=500)){
+    showToast(e?.message||'Mất kết nối khi gửi lệnh. Lựa chọn nháp vẫn được giữ — đang kiểm tra trạng thái phòng...','error',5200);
+    schedulePendingSync();
+   }else{
+    gameError(e);
+   }
+   return false;
+  }
+  if(type!=='leave'){
+   try{
+    await readState();
+   }catch(syncErr){
+    if(syncErr?.code==='ROOM_NOT_FOUND'||syncErr?.code==='UNAUTHORIZED'){recoverSession(syncErr);return true;}
+    pendingSyncNotice=true;
+    document.body.dataset.connectionState='syncing';
+    statusEl.textContent='Đã nhận lệnh · Đang đồng bộ';
+    showToast('Máy chủ đã chấp nhận lệnh, đang đồng bộ lại trạng thái phòng...','info',5200);
+    schedulePendingSync();
+   }
+  }
+  return true;
+ }finally{finishMotion?.(confirmed);requesting=false;wireBank();}
 }
 function updateStatementCounter(){const field=document.getElementById('statement-text'),counter=document.getElementById('statement-counter');if(field&&counter)counter.textContent=field.value.length+' / 500';}
-function openStatementChoice(){const dialog=document.getElementById('statement-choice'),stance=document.getElementById('stance');if(!dialog||!stance||dialog.open)return;dialog.querySelectorAll('[data-stance]').forEach(button=>button.setAttribute('aria-pressed',String(button.dataset.stance===stance.value)));dialog.showModal();dialog.querySelector('[aria-pressed="true"]')?.focus();}
-app.addEventListener('input',e=>{if(e.target.id==='statement-text'){persistStatementDraft();updateStatementCounter();}});
+function openStatementChoice(){const dialog=document.getElementById('statement-choice'),stance=document.getElementById('stance');if(!dialog||!stance||isDlgOpen(dialog))return;dialog.querySelectorAll('[data-stance]').forEach(button=>button.setAttribute('aria-pressed',String(button.dataset.stance===stance.value)));openDlg(dialog);focusEl(dialog.querySelector('[aria-pressed="true"]'));}
+app.addEventListener('input',e=>{if(e.target.id==='statement-text'){persistStatementDraft();updateStatementCounter();}else if(['create-name','join-code','join-name'].includes(e.target.id)){persistEntryDraft();}});
 app.addEventListener('click',async e=>{
  const button=e.target.closest('[data-kick-player],[data-kick-cancel],[data-kick-confirm]');if(!button||requesting||kickSubmittingId)return;
  if(button.dataset.kickCancel){const id=kickConfirmationId;kickConfirmationId=null;refreshPlayerLists();document.getElementById('kick-open-'+id)?.focus({preventScroll:true});return;}
@@ -637,16 +852,17 @@ function setPlayersOpen(open,moveFocus=true){
  peopleOpen=open;const panel=document.getElementById('players-panel'),toggle=document.getElementById('toggle-players'),backdrop=document.getElementById('players-backdrop');
  panel?.setAttribute('data-open',String(open));toggle?.setAttribute('aria-expanded',String(open));if(backdrop)backdrop.hidden=!open;
  document.body.classList.toggle('gi-drawer-open',open);
- if(open){panel?.setAttribute('role','dialog');panel?.setAttribute('aria-modal','true');if(moveFocus)document.getElementById('close-players')?.focus();}
- else{panel?.removeAttribute('role');panel?.removeAttribute('aria-modal');if(moveFocus)toggle?.focus();}
+ if(open){panel?.setAttribute('role','dialog');panel?.setAttribute('aria-modal','true');if(moveFocus)focusEl(document.getElementById('close-players'));}
+ else{panel?.removeAttribute('role');panel?.removeAttribute('aria-modal');if(moveFocus)focusEl(toggle);}
  if(changed&&open)window.GreenTrapMotion?.drawer(panel);
 }
 app.addEventListener('click',e=>{
  const button=e.target.closest('button'),id=button?.id||e.target.id;
  if(id==='toggle-players'||id==='close-players'||id==='players-backdrop')setPlayersOpen(id==='toggle-players'?!peopleOpen:false);
  if(button?.dataset.stance){document.getElementById('stance').value=button.dataset.stance;app.querySelectorAll('[data-stance]').forEach(choice=>choice.setAttribute('aria-pressed',String(choice===button)));persistStatementDraft();}
- if(id==='edit-statement'){document.getElementById('statement-choice').close();document.getElementById('statement-text')?.focus();}
- if(id==='confirm-statement'&&!requesting&&document.getElementById('statement')?.reportValidity()){const payload={text:document.getElementById('statement-text').value,stance:document.getElementById('stance').value};document.getElementById('statement-choice').close();act('submit',payload);}
+ if(id==='edit-statement'){closeDlg(document.getElementById('statement-choice'));focusEl(document.getElementById('statement-text'));}
+ if(id==='confirm-statement'&&!requesting&&document.getElementById('statement')?.reportValidity()){const payload={text:document.getElementById('statement-text').value,stance:document.getElementById('stance').value};closeDlg(document.getElementById('statement-choice'));act('submit',payload);}
+ if(id==='reconnect-retry'&&session){statusEl.textContent='Đang kết nối lại';readState().then(()=>{if(session&&snapshot?.game?.phase!=='GAME_OVER'){if(session.transport==='poll')connectPoll();else connectStream();}}).catch(err=>{if(err?.code==='ROOM_NOT_FOUND'||err?.code==='UNAUTHORIZED')recoverSession(err);else gameError(err);});}
  if(id==='skip-discussion')act('skip_discussion');
  if(id==='copy')copyRoom();if(id==='start')act('start');if(id==='next')act('next');
  if(id==='leave')act('leave').then(ok=>{if(!ok)return;session=null;save();aborter?.abort();location.assign('/')});
@@ -654,9 +870,44 @@ app.addEventListener('click',e=>{
 });
 app.addEventListener('pointerdown',e=>{if(['show-role','mobile-show-role'].includes(e.target.closest('button')?.id))showRoleText();});
 for(const ev of ['pointerup','pointercancel','pointerleave'])app.addEventListener(ev,e=>{if(['show-role','mobile-show-role'].includes(e.target.closest('button')?.id))hideRoleText();});
-document.addEventListener('visibilitychange',()=>{if(document.hidden){cancelAnimationFrame(clock);clock=null;}else scheduleClock();});
+document.addEventListener('visibilitychange',()=>{
+ document.body?.classList.toggle('gi-tab-hidden',document.hidden);
+ if(document.hidden){cancelAnimationFrame(clock);clock=null;}
+ else{
+  scheduleClock();
+  if(session&&snapshot?.game?.phase!=='GAME_OVER'&&navigator.onLine!==false){
+   readState().catch(()=>{});
+   if(aborter?.signal.aborted){if(session.transport==='poll')connectPoll();else connectStream();}
+  }
+ }
+});
 window.addEventListener('pagehide',()=>{leaveFinishedRoom();cancelAnimationFrame(clock);clock=null;});
-window.addEventListener('pageshow',scheduleClock);
+window.addEventListener('pageshow',e=>{
+ scheduleClock();
+ if(e?.persisted&&session&&snapshot?.game?.phase!=='GAME_OVER'){
+  readState().catch(()=>{});
+  if(session.transport==='poll')connectPoll();else connectStream();
+ }
+});
+window.addEventListener('offline',()=>{
+ document.body.dataset.connectionState='offline';
+ if(session&&snapshot?.game?.phase!=='GAME_OVER')statusEl.textContent=pendingSyncNotice?'Đã nhận lệnh · Chờ mạng để đồng bộ':'● Mất kết nối mạng';
+});
+window.addEventListener('online',()=>{
+ if(!session||snapshot?.game?.phase==='GAME_OVER')return;
+ delay=750;
+ document.body.dataset.connectionState=pendingSyncNotice?'syncing':'reconnecting';
+ statusEl.textContent=pendingSyncNotice?'Đã nhận lệnh · Đang đồng bộ':'Đang kết nối lại';
+ readState().then(()=>{
+  if(session&&snapshot?.game?.phase!=='GAME_OVER'){
+   if(session.transport==='poll')connectPoll();else connectStream();
+  }
+ }).catch(()=>{
+  if(session&&snapshot?.game?.phase!=='GAME_OVER'){
+   if(session.transport==='poll')connectPoll();else connectStream();
+  }
+ });
+});
 function setDesktopRoleCard(hidden){const card=document.querySelector('#role .gi-private-role-card');if(card&&(hidden||matchMedia('(min-width:760px)').matches))card.hidden=hidden;}
 function showRoleText(){const node=document.getElementById('role-value'),mobile=document.getElementById('mobile-role-value');if(node)node.textContent=labelRole(snapshot.game.myPlayer.role);setDesktopRoleCard(false);if(mobile){mobile.hidden=false;const card=mobile.querySelector('.gi-private-role-card');if(card)card.hidden=false;}document.getElementById('mobile-show-role')?.setAttribute('aria-pressed','true');window.GreenTrapActionFX?.rolePeek();}
 function hideRoleText(){window.GreenTrapActionFX?.hideRolePeek();const node=document.getElementById('role-value'),mobile=document.getElementById('mobile-role-value');setDesktopRoleCard(true);if(node)node.textContent='••••••';if(mobile){mobile.hidden=true;const card=mobile.querySelector('.gi-private-role-card');if(card)card.hidden=true;}document.getElementById('mobile-show-role')?.setAttribute('aria-pressed','false');}
@@ -666,14 +917,14 @@ document.addEventListener('keydown',e=>{
  if(e.key==='Escape'&&kickConfirmationId){e.preventDefault();if(!kickSubmittingId){const id=kickConfirmationId;kickConfirmationId=null;refreshPlayerLists();document.getElementById('kick-open-'+id)?.focus({preventScroll:true});}return;}
  if(!peopleOpen||!matchMedia('(max-width:1199px)').matches)return;
  if(e.key==='Escape'){e.preventDefault();setPlayersOpen(false);return;}
-  if(e.key==='Tab'){const panel=document.getElementById('players-panel');if(!panel){setPlayersOpen(false,false);return;}const items=Array.from(panel.querySelectorAll('button,[tabindex="0"]')).filter(el=>el.getClientRects().length);const first=items[0],last=items.at(-1);if(e.shiftKey&&(document.activeElement===first||!panel.contains(document.activeElement))){e.preventDefault();last?.focus();}else if(!e.shiftKey&&(document.activeElement===last||!panel.contains(document.activeElement))){e.preventDefault();first?.focus();}}
+  if(e.key==='Tab'){const panel=document.getElementById('players-panel');if(!panel){setPlayersOpen(false,false);return;}const items=Array.from(panel.querySelectorAll('button,[tabindex="0"]')).filter(el=>el.getClientRects().length);const first=items[0],last=lastItem(items);if(e.shiftKey&&(document.activeElement===first||!panel.contains(document.activeElement))){e.preventDefault();last?.focus();}else if(!e.shiftKey&&(document.activeElement===last||!panel.contains(document.activeElement))){e.preventDefault();first?.focus();}}
 });
-matchMedia('(max-width:1199px)').addEventListener('change',()=>{if(peopleOpen)setPlayersOpen(false);});
+onMediaChange(matchMedia('(max-width:1199px)'),()=>{if(peopleOpen)setPlayersOpen(false);});
 app.addEventListener('keyup',hideRoleText);document.addEventListener('visibilitychange',()=>{if(document.hidden)hideRoleText();});
 window.addEventListener('resize',hideRoleText);
 const inviteCode=new URLSearchParams(location.search).get('room')?.toUpperCase();
 const invitedRoom=inviteCode&&/^[A-Z2-9]{6}$/.test(inviteCode)?inviteCode:null;
-const saved=sessionStorage.getItem(storeKey);
+const saved=safeStorage.get(storeKey);
 if(saved){
  try{
   const previous=JSON.parse(saved);
@@ -681,4 +932,4 @@ if(saved){
  }catch{session=null;save();}
 }
 if(!session&&invitedRoom)document.getElementById('join-code').value=invitedRoom;
-if(!session)window.GreenTrapMotion?.home();
+if(!session){restoreEntryDraft();syncLayoutClasses();window.GreenTrapMotion?.home();}

@@ -3,9 +3,9 @@
 .lobby-rules .rules-open:hover{background:#dbe5c7;border-color:#47673c}
 .lobby-rules #leave{display:block}
 html.rules-showing{overflow:hidden}
-.rules-dialog{width:min(940px,calc(100vw - 40px));max-width:none;height:min(86dvh,880px);max-height:calc(100dvh - 32px);margin:auto;padding:0;overflow:hidden;border:1px solid #b6c2a6;border-radius:18px;background:#f8f5eb;color:#203f2c;box-shadow:0 24px 100px #061d17a6}
+.rules-dialog{width:min(940px,calc(100vw - 40px));max-width:none;height:min(86vh,880px);height:min(86dvh,880px);max-height:calc(100vh - 32px);max-height:calc(100dvh - 32px);margin:auto;padding:0;overflow:hidden;border:1px solid #b6c2a6;border-radius:18px;background:#f8f5eb;color:#203f2c;box-shadow:0 24px 100px #061d17a6}
 .rules-dialog[open]{display:flex;flex-direction:column}
-.rules-dialog::backdrop{background:#061d17c9;backdrop-filter:blur(5px)}
+.rules-dialog::backdrop{background:#061d17c9;-webkit-backdrop-filter:blur(5px);backdrop-filter:blur(5px)}
 .rules-heading{display:flex;flex:none;align-items:center;justify-content:space-between;gap:20px;padding:22px 28px;border-bottom:1px solid #d4dac7}
 .rules-heading p{margin:0 0 5px;color:#617348;font:700 11px/1.4 var(--font-body);letter-spacing:.1em}
 .rules-heading h2{margin:0;font:600 32px/1.15 var(--font-editorial);letter-spacing:-.025em}
@@ -34,7 +34,7 @@ html.rules-showing{overflow:hidden}
 .rules-content td:last-child{white-space:nowrap;font-weight:650}
 .rules-content .rules-note{padding:14px 18px;border-left:3px solid #8ba36b;border-radius:0 8px 8px 0;background:#edf0e3}
 @media(max-width:599px){
- .rules-dialog{width:calc(100vw - 24px);height:calc(100dvh - 24px);max-height:calc(100dvh - 24px);border-radius:14px}
+ .rules-dialog{width:calc(100vw - 24px);height:calc(100vh - 24px);height:calc(100dvh - 24px);max-height:calc(100vh - 24px);max-height:calc(100dvh - 24px);border-radius:14px}
  .rules-heading{padding:16px;gap:12px}
  .rules-heading p{font-size:9px}
  .rules-heading h2{font-size:26px}

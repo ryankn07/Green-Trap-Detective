@@ -1,5 +1,8 @@
 (function(root){
   'use strict';
+  const compat=root.GreenTrapCompat||{};
+  let onlineHandler=null;
+  const lastItem=list=>compat.lastItem?compat.lastItem(list):(list&&list.length?list[list.length-1]:undefined);
   const escape=value=>String(value??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
   const films={
     PROTECTOR:{key:'good',eyebrow:'GOOD ENDING',title:'Tương lai vẫn còn xanh.',winner:'Người Bảo Vệ chiến thắng',description:'Những lựa chọn hôm nay đã giữ lại một cơ hội cho ngày mai.',action:'Xem tương lai xanh',role:'PROTECTOR'},
@@ -23,13 +26,13 @@
   }
   function restoration(){return `<div class="ending-restoration"><div class="ending-sunlight"></div><svg class="ending-sun" viewBox="0 0 160 160" fill="none" focusable="false"><circle cx="80" cy="80" r="28"/><circle class="renewal-sun-ring" cx="80" cy="80" r="47"/><path d="M80 12v12m0 112v12M12 80h12m112 0h12M32 32l9 9m78 78 9 9M32 128l9-9m78-78 9-9"/></svg><svg class="ending-renewal-scene" viewBox="0 0 1440 540" fill="none" focusable="false"><path class="renewal-hill-far" d="M0 319c149-83 265-70 388 28s211 108 356 40 279-166 404-144 186 72 292 57v240H0Z"/><path class="renewal-hill-near" d="M0 410c152-57 261-34 374 9s264 65 421 34 358-90 645-27v114H0Z"/><path class="renewal-river" d="M746 372c-68 42-20 57 88 79s221 49 164 89H815c89-39 42-51-49-78s-112-54-32-90Z"/><path class="renewal-river-light" d="M739 381c-37 30-16 46 58 65m105 32c45 12 63 24 40 36"/><g class="renewal-birds"><path d="M265 111q18-14 36 0 18-14 36 0m722 21q13-12 26 0 13-12 26 0m-854 18q10-9 20 0 10-9 20 0"/></g><g class="renewal-clouds"><path d="M17 155h111m-74-14h34m1139 26h117m-74-14h32"/></g></svg>${renewalForest()}<svg class="ending-renewal-ground" viewBox="0 0 1440 260" fill="none" focusable="false"><g class="renewal-meadow"><path d="M0 260c75-60 111-73 187-57s140 22 207-1m1046 58c-75-60-111-73-187-57s-140 22-207-1M43 247c19-53 31-82 15-126m-1 65c-38 1-50-25-53-42 29-4 48 16 53 42Zm9 22c26-31 51-23 67-6-22 23-48 29-67 6ZM1397 247c-19-53-31-82-15-126m1 65c38 1 50-25 53-42-29-4-48 16-53 42Zm-9 22c-26-31-51-23-67-6 22 23 48 29 67 6Z"/></g><g class="renewal-ripples"><path d="M549 212c73-17 173-17 246 0m-213 17c62-11 123-11 184 0m-157 15c39-5 78-5 117 0"/></g></svg></div>`;}
   function atmosphere(kind){return '<div class="ending-atmosphere" aria-hidden="true"><div class="ending-halo"></div>'+Array.from({length:12},()=>'<span class="ending-particle"></span>').join('')+(kind==='bad'?disaster():kind==='good'?restoration():'<div class="ending-orbit"></div><svg class="ending-botanical" viewBox="0 0 320 560" fill="none"><path d="M35 560C196 430 69 214 278 8"/><path d="M94 470C3 443 10 366 35 333c76 14 99 73 59 137Zm20-116c20-87 111-106 163-79-26 77-99 114-163 79Zm37-102c-72-21-77-95-56-134 67 24 100 78 56 134Zm45-111c16-74 68-99 119-88-11 70-67 107-119 88Z"/></svg>')+'</div>';}
-  function cinema(film){return `<div class="ending-cinema"><div class="ending-film-frame"><video id="ending-video" controls playsinline preload="metadata" poster="/endings/${film.key}-poster.jpg" aria-label="Video ${film.eyebrow}"><source src="/endings/${film.key}.mp4" type="video/mp4">Trình duyệt chưa hỗ trợ video.</video><button type="button" class="ending-play" id="ending-play"><span class="ending-play-icon" aria-hidden="true">▶</span><span>${film.action}</span></button></div><div class="ending-film-caption"><span>GREEN TRAP DETECTIVE</span><span>${film.eyebrow}</span></div><p id="ending-media-status" class="ending-media-status" role="status" hidden></p></div>`;}
+  function cinema(film){return `<div class="ending-cinema"><div class="ending-film-frame"><video id="ending-video" controls playsinline webkit-playsinline preload="${compat.isConstrainedNetwork?.()?'none':'metadata'}" poster="/endings/${film.key}-poster.jpg" aria-label="Video ${film.eyebrow}"><source src="/endings/${film.key}.mp4" type="video/mp4">Trình duyệt chưa hỗ trợ video.</video><button type="button" class="ending-play" id="ending-play"><span class="ending-play-icon" aria-hidden="true">▶</span><span>${film.action}</span></button></div><div class="ending-film-caption"><span>GREEN TRAP DETECTIVE</span><span>${film.eyebrow}</span></div><p id="ending-media-status" class="ending-media-status" role="status" hidden></p></div>`;}
   function homeControl(inGame){
     const text='<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m3 10 9-7 9 7M5 9v12h14V9M9 21v-8h6v8"/></svg><span>Quay về trang chủ</span>';
     return '<div class="ending-home-wrap">'+(inGame?'<button id="home" type="button" class="primary ending-home">'+text+'</button>':'<a href="/" class="primary ending-home">'+text+'</a>')+'</div>';
   }
   function finalRound(s,draw){
-    const last=s.game.history.at(-1);if(!last)return '';
+    const last=lastItem(s.game.history);if(!last)return '';
     const names=last.newlyEliminatedIds.map(id=>escape(s.room.players.find(p=>p.id===id)?.name||'Người chơi')).join(', ');
     return `<details class="ending-details" open><summary>Công bố lượt cuối · ${last.round}</summary><div class="ending-last-result">${draw?`<div class="draw-reveal-art">${drawIcon('weather')}</div>`:''}<div class="ending-last-copy"><span class="ending-kicker">${last.approved?'DỰ ÁN ĐƯỢC THÔNG QUA':'DỰ ÁN KHÔNG ĐƯỢC THÔNG QUA'}</span><h3>${escape(last.projectTitle)}</h3><p>${last.investorCount}/${last.eligibleCount} người đầu tư · Cần ${last.requiredVotes}</p><strong class="gi-verdict" data-verdict="${escape(last.verdictLabel)}">${escape(last.verdictLabel)}</strong><p>${escape(last.explanation)}</p><p>${names?'Bị loại: '+names:'Không có người bị loại lượt này.'}</p></div></div></details>`;
   }
@@ -75,12 +78,27 @@
       video.addEventListener('ended',()=>{play.hidden=false;});
       // A failed child <source> emits a non-bubbling error before video.error
       // is populated. Capture it too, so both network and decode errors recover.
+      video.addEventListener('waiting',()=>{if(!failed&&!video.paused){status.hidden=false;status.textContent='Đang đệm video trên mạng chậm...';}});
+      video.addEventListener('stalled',()=>{if(!failed&&!video.paused){status.hidden=false;status.textContent='Mạng yếu, đang tiếp tục tải video...';}});
+      const clearBuffering=()=>{if(!failed)status.hidden=true;};
+      video.addEventListener('playing',clearBuffering);
+      video.addEventListener('canplay',clearBuffering);
+      if(onlineHandler)root.removeEventListener('online',onlineHandler);
+      onlineHandler=()=>{if(failed&&video.isConnected){status.hidden=false;status.textContent='Đã có mạng trở lại. Bấm Thử lại video để tiếp tục.';}};
+      root.addEventListener('online',onlineHandler);
       video.addEventListener('error',mediaFailed,true);
     }
     const reduced=root.matchMedia('(prefers-reduced-motion: reduce)');
-    if(!reduced.matches&&root.IntersectionObserver){
+    if(!reduced.matches){
       const screen=container.querySelector('.gi-ending-screen');
-      if(screen){const observer=new IntersectionObserver(entries=>{if(entries.some(entry=>entry.isIntersecting)){screen.classList.add('ending-entered');observer.disconnect();}});observer.observe(screen);}
+      if(screen){
+        if(root.IntersectionObserver){
+          const observer=new IntersectionObserver(entries=>{if(entries.some(entry=>entry.isIntersecting)){screen.classList.add('ending-entered');observer.disconnect();}});
+          observer.observe(screen);
+        }else{
+          screen.classList.add('ending-entered');
+        }
+      }
     }
   }
   function standalone(){
@@ -89,7 +107,7 @@
     if(!film){target.innerHTML='<section class="card welcome"><h1>Chưa chọn ending.</h1><p>Hãy mở liên kết ở màn kết thúc ván chơi để xem video.</p><a href="/">Về trang đầu ↗</a></section>';return;}
     const id=projectId(params.get('project'));
     document.title=film.eyebrow+' · Green Trap Detective';
-    target.innerHTML=`<section class="gi-ending-screen ending-${film.key} ending-viewer" data-ending="${film.key}" aria-labelledby="ending-title">${atmosphere(film?.key)}<div class="ending-content"><div class="ending-intro"><span class="ending-winner">${film.winner}</span><h1 id="ending-title">${film.title}</h1><p>${film.description}</p></div>${cinema(film)}${homeControl(false)}${id?`<figure class="ending-viewer-card"><img src="/cards-hd/${id}.png" alt="Thẻ dự án ${id}" width="1414" height="2000"><figcaption>Thẻ dự án dẫn đến ending · ${id}</figcaption></figure>`:''}<footer class="ending-footer"><span>Mỗi lựa chọn đều để lại một dấu vết.</span></footer></div></section>`;
+    target.innerHTML=`<section class="gi-ending-screen ending-${film.key} ending-viewer" data-ending="${film.key}" aria-labelledby="ending-title">${atmosphere(film?.key)}<div class="ending-content"><div class="ending-intro"><span class="ending-winner">${film.winner}</span><h1 id="ending-title">${film.title}</h1><p>${film.description}</p></div>${cinema(film)}${homeControl(false)}${id?`<figure class="ending-viewer-card"><img src="/cards-hd/${id}.png" alt="Thẻ dự án ${id}" width="1414" height="2000" decoding="async"><figcaption>Thẻ dự án dẫn đến ending · ${id}</figcaption></figure>`:''}<footer class="ending-footer"><span>Mỗi lựa chọn đều để lại một dấu vết.</span></footer></div></section>`;
     enhance(target);
   }
   const api={render,enhance};
