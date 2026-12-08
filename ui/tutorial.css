@@ -1,28 +1,20 @@
 /* The guide belongs to the shared masthead, outside the live game renderer. */
 body .top:has(.tutorial-open){justify-content:flex-start;gap:18px}
+body:not(.gi-ending) .top{justify-content:flex-start;gap:18px}
 .top:has(.tutorial-open) .ending-nav-label{margin-left:auto}
+body:not(.gi-ending) .top .ending-nav-label{margin-left:auto}
 .top:has(.ending-nav-label:not([hidden])) .tutorial-open{margin-left:0}
-.tutorial-open{
- display:inline-flex;align-items:center;justify-content:center;gap:9px;flex:none;
- min-height:44px;margin-left:auto;padding:10px 14px;border:1px solid #82916c;border-radius:12px;
- background:#e9eddb;color:#1f402d;font:600 13px/1.2 var(--font-body);white-space:nowrap;
- box-shadow:0 2px 0 #203f2c0a;transition:background .16s ease,transform .16s ease;
-}
+body.gi-ending .top .tutorial-open{margin-left:0}
+.tutorial-open{display:inline-flex;align-items:center;justify-content:center;gap:9px;flex:none;min-height:44px;margin-left:auto;padding:10px 14px;border:1px solid #82916c;border-radius:12px;background:#e9eddb;color:#1f402d;font:600 13px/1.2 var(--font-body);white-space:nowrap;box-shadow:0 2px 0 #203f2c0a;transition:background .16s ease,transform .16s ease}
 .tutorial-open svg{width:21px;height:21px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
 .tutorial-mobile-open{display:grid;place-items:center;flex:none;width:44px;height:44px;min-height:44px;padding:10px;border:1px solid #c5d8bd;border-radius:12px;background:#e9f3e5;color:#245539}
 .tutorial-mobile-open svg{width:22px;height:22px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
 .tutorial-open:hover{background:#dbe5c7;transform:translateY(-1px)}
 .tutorial-open:focus-visible,.tutorial-mobile-open:focus-visible,.tutorial-close:focus-visible,.tutorial-error button:focus-visible{outline:3px solid #ad7c22;outline-offset:4px}
 html.tutorial-showing{overflow:hidden}
-.tutorial-dialog{
- --tutorial-gutter:32px;
- width:min(calc(100vw - var(--tutorial-gutter) * 2),max(280px,calc((100dvh - var(--tutorial-gutter) * 2 - var(--tutorial-chrome,88px)) * 16 / 9 + 2px)));height:fit-content;max-width:none;
- max-height:calc(100dvh - var(--tutorial-gutter) * 2);margin:auto;padding:0;overflow:auto;
- border:1px solid #b4c19e;border-radius:20px;background:#f8f5eb;color:#203f2c;
- box-shadow:0 24px 100px #061d17a6;
-}
+.tutorial-dialog{--tutorial-gutter:32px;width:min(calc(100vw - var(--tutorial-gutter) * 2),max(280px,calc((100vh - var(--tutorial-gutter) * 2 - var(--tutorial-chrome,88px)) * 16 / 9 + 2px)));width:min(calc(100vw - var(--tutorial-gutter) * 2),max(280px,calc((100dvh - var(--tutorial-gutter) * 2 - var(--tutorial-chrome,88px)) * 16 / 9 + 2px)));height:fit-content;max-width:none;max-height:calc(100vh - var(--tutorial-gutter) * 2);max-height:calc(100dvh - var(--tutorial-gutter) * 2);margin:auto;padding:0;overflow:auto;border:1px solid #b4c19e;border-radius:20px;background:#f8f5eb;color:#203f2c;box-shadow:0 24px 100px #061d17a6}
 .tutorial-dialog[open]{display:flex;flex-direction:column}
-.tutorial-dialog::backdrop{background:#061d17d9;backdrop-filter:blur(7px)}
+.tutorial-dialog::backdrop{background:#061d17d9;-webkit-backdrop-filter:blur(7px);backdrop-filter:blur(7px)}
 .tutorial-heading{display:flex;align-items:center;justify-content:space-between;gap:24px;flex:none;padding:14px 24px}
 .tutorial-heading p{margin:0 0 6px;color:#617348;font:700 11px/1.4 var(--font-body);letter-spacing:.09em}
 .tutorial-heading h2{margin:0;font:600 clamp(22px,2.5vw,30px)/1.2 var(--font-editorial);letter-spacing:-.025em}
@@ -48,7 +40,9 @@ html.tutorial-showing{overflow:hidden}
 .tutorial-chapters button:focus-visible,.tutorial-context button:focus-visible{outline:3px solid #ad7c22;outline-offset:-3px}
 @media(max-width:759px){
  .gi-mobile-topbar:has(.tutorial-mobile-open){gap:6px}
+ .gi-mobile-topbar{gap:6px}
  body .top:has(.tutorial-open){gap:10px}
+ body:not(.gi-ending) .top{gap:10px}
  .tutorial-open{width:44px;padding:10px}
  .tutorial-open span{display:none}
  .tutorial-dialog{--tutorial-gutter:12px;border-radius:14px}
@@ -80,6 +74,6 @@ html.tutorial-showing{overflow:hidden}
  body.gi-gameplay .gi-phase-header{right:calc(clamp(24px,3.1vw,100px) + 62px)}
 }
 @media(max-height:350px){
- .tutorial-dialog{width:min(calc(100vw - 24px),max(180px,calc((100dvh - 24px - var(--tutorial-chrome,173px)) * 16 / 9 + 2px)))}
+ .tutorial-dialog{width:min(calc(100vw - 24px),max(180px,calc((100vh - 24px - var(--tutorial-chrome,173px)) * 16 / 9 + 2px)));width:min(calc(100vw - 24px),max(180px,calc((100dvh - 24px - var(--tutorial-chrome,173px)) * 16 / 9 + 2px)))}
 }
 @media(prefers-reduced-motion:reduce){.tutorial-open{transition:none}.tutorial-open:hover{transform:none}}

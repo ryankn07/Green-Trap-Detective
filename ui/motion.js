@@ -1,5 +1,8 @@
 (function(){
  'use strict';
+ const compat=window.GreenTrapCompat||{};
+ const escapeSelector=id=>compat.escapeCSS?compat.escapeCSS(id):(window.CSS&&CSS.escape?CSS.escape(id):String(id).replace(/[^a-zA-Z0-9_-]/g,'\\'+'$&'));
+ const onFinish=(anim,ms,cb)=>{if(anim&&anim.finished){anim.finished.catch(()=>{}).finally(cb);return;}if(compat.whenFinished){compat.whenFinished(anim,ms,cb);return;}cb();};
  const reduced=matchMedia('(prefers-reduced-motion: reduce)'),desktop=matchMedia('(min-width:1200px)');
  const rootStyle=getComputedStyle(document.documentElement);
  const timing=name=>parseFloat(rootStyle.getPropertyValue('--gi-motion-'+name));
@@ -18,7 +21,7 @@
   if(reduced.matches){frames=frames.map(frame=>({opacity:frame.opacity??1}));milliseconds=Math.min(milliseconds,120);}
   try{
    const animation=element.animate(frames,{id:'gt-motion-'+key,duration:milliseconds,easing:ease});
-   running.add(animation);animation.finished.catch(()=>{}).finally(()=>running.delete(animation));
+   running.add(animation);onFinish(animation,milliseconds,()=>running.delete(animation));
    return animation;
   }catch{/* Motion must never prevent a game action on an unsupported browser. */}
  }
@@ -34,7 +37,7 @@
   const frame={previous:facts(snapshot),panel:rect('.gi-action-panel')};
   stop(true);return frame;
  }
- const sceneIdentity=value=>JSON.stringify([value?.room,value?.game,value?.round,value?.phase]);
+ const sceneIdentity=value=>value?(value.room||'')+':'+(value.game||'')+':'+(value.round??'')+':'+(value.phase||''):'';
  function scene(selector,key,frames,duration){
   pendingScene={identity:sceneIdentity(lastFacts),selector,key,frames,duration};
  }
@@ -75,12 +78,14 @@
      play(coin,'balance',[{opacity:.6,transform:'scale(.97)'},{opacity:1,transform:'scale(1.035)'},{opacity:1,transform:'none'}],200);
    }
    if(sameRound&&next.phase==='DEBATE'&&previous.phase==='DEBATE'){
-    for(const id of next.statements.filter(id=>!previous.statements.includes(id)))
-     arrive(document.querySelector('.gi-statement[data-player-id="'+CSS.escape(id)+'"]'),'statement',6,160);
+    const prevSet=new Set(previous.statements);
+    for(const id of next.statements)if(!prevSet.has(id))
+     arrive(document.querySelector('.gi-statement[data-player-id="'+escapeSelector(id)+'"]'),'statement',6,160);
    }
    if(!previous.game&&!next.game){
-    for(const id of next.people.filter(id=>!previous.people.includes(id)))
-     arrive(document.querySelector('.person[data-player-id="'+CSS.escape(id)+'"]'),'member',6,160);
+    const prevPeople=new Set(previous.people);
+    for(const id of next.people)if(!prevPeople.has(id))
+     arrive(document.querySelector('.person[data-player-id="'+escapeSelector(id)+'"]'),'member',6,160);
    }
   });
  }
@@ -104,7 +109,7 @@
   });
  }
  document.addEventListener('visibilitychange',()=>{if(document.hidden)stop();});
- window.addEventListener('pagehide',stop);reduced.addEventListener('change',stop);
+ window.addEventListener('pagehide',stop);if(compat.onMediaChange){compat.onMediaChange(reduced,stop);}else if(reduced.addEventListener){reduced.addEventListener('change',stop);}else if(reduced.addListener){reduced.addListener(stop);}
  document.addEventListener('pointerdown',event=>{
   const button=event.target.closest('button');
   if(!button||button.disabled||button.closest('.gi-ending-screen')||document.body.classList.contains('gi-ending')||['show-role','mobile-show-role'].includes(button.id))return;
