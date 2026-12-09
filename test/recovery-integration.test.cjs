@@ -206,6 +206,104 @@ test('browser sends a session ETag, advances the clock on 304 and receives a due
   assert.ok(f.calls.includes('game_trial_read_if_changed'));
 });
 
+test('browser keeps monotonic clock on Vercel-style 304 without X-Server-Time across reconnect, background tab, and phase transition', browserTest, async t => {
+  const f = await fixture(t, { pollMigration: true });
+  const { host } = await play(f);
+  const { chromium } = require(browserPath);
+  const browser = await chromium.launch({ channel: process.env.BROWSER_CHANNEL || 'chrome' });
+  t.after(() => browser.close());
+  const context = await browser.newContext();
+  const page = await context.newPage();
+  const pageErrors = [];
+  page.on('pageerror', e => pageErrors.push(e.message));
+
+  // Simulate Vercel Edge stripping custom X-Server-Time header on HTTP 304 responses.
+  await page.route('**/api/state*', async route => {
+    const res = await route.fetch();
+    if (res.status() === 304) {
+      const h = res.headers();
+      return route.fulfill({
+        status: 304,
+        headers: {
+          etag: h.etag || '',
+          'cache-control': 'no-store',
+          date: new Date().toUTCString(),
+          vary: 'Accept-Encoding',
+        },
+        body: '',
+      });
+    }
+    return route.fulfill({ response: res });
+  });
+
+  await page.addInitScript(({ key, settings }) => {
+    if (!sessionStorage.getItem(key) && !sessionStorage.getItem('qa-session-seeded')) {
+      sessionStorage.setItem(key, JSON.stringify(settings));
+      sessionStorage.setItem('qa-session-seeded', '1');
+    }
+  }, { key: sessionKey, settings: host });
+  await page.goto(f.origin);
+
+  const isState = r => new URL(r.url()).pathname === '/api/state';
+  await page.locator('#phase-progress').waitFor();
+  const t0 = await page.locator('#phase-progress').evaluate(el => el.value);
+
+  for (let i = 0; i < 2; i++) {
+    const r304 = await page.waitForResponse(r => isState(r) && r.status() === 304);
+    assert.ok(r304.request().headers()['if-none-match']);
+    assert.equal(r304.headers()['x-server-time'], undefined);
+  }
+  const t1 = await page.locator('#phase-progress').evaluate(el => el.value);
+  assert.ok(t1 < t0, `Expected monotonic drain (${t1} < ${t0})`);
+  assert.equal(await page.locator('#connection').textContent(), '● Trực tuyến');
+  assert.equal(await page.evaluate(() => document.body.dataset.connectionState), 'online');
+  assert.equal(await page.locator('#toast.show').count(), 0);
+
+  // Reconnect check: offline -> online preserves draft and recovers via 304 without X-Server-Time.
+  const draft = 'Du thao giu nguyen qua reconnect va Vercel 304';
+  await page.locator('#statement-text').fill(draft);
+  await context.setOffline(true);
+  await page.waitForFunction(() => document.body.dataset.connectionState === 'offline');
+  const reconnect304 = page.waitForResponse(r => isState(r) && r.status() === 304);
+  await context.setOffline(false);
+  assert.equal((await reconnect304).headers()['x-server-time'], undefined);
+  await page.waitForFunction(() => document.body.dataset.connectionState === 'online');
+  assert.equal(await page.locator('#connection').textContent(), '● Trực tuyến');
+  assert.equal(await page.locator('#statement-text').inputValue(), draft);
+  const t2 = await page.locator('#phase-progress').evaluate(el => el.value);
+  assert.ok(t2 <= t1, `Expected monotonic clock across reconnect (${t2} <= ${t1})`);
+
+  // Background tab check: hide tab 1.3s, restore foreground, verify foreground 304 stays online & accurate.
+  const beforeHidden = await page.locator('#phase-progress').evaluate(el => el.value);
+  await page.evaluate(() => {
+    window.__qaHidden = true;
+    Object.defineProperty(document, 'hidden', { configurable: true, get: () => window.__qaHidden });
+    document.dispatchEvent(new Event('visibilitychange'));
+  });
+  await page.waitForTimeout(1300);
+  const fg304 = page.waitForResponse(r => isState(r) && r.status() === 304);
+  await page.evaluate(() => {
+    window.__qaHidden = false;
+    document.dispatchEvent(new Event('visibilitychange'));
+  });
+  assert.equal((await fg304).headers()['x-server-time'], undefined);
+  await page.waitForTimeout(100);
+  const afterHidden = await page.locator('#phase-progress').evaluate(el => el.value);
+  assert.ok(beforeHidden - afterHidden >= 0.8, `Expected >=0.8s drain while hidden (got ${beforeHidden - afterHidden})`);
+  assert.equal(await page.locator('#connection').textContent(), '● Trực tuyến');
+
+  // Phase transition check: due deadline delivers BLIND_ACTION 200 and syncs deadline cleanly.
+  const due = page.waitForResponse(r => isState(r) && r.status() === 200);
+  await f.db.query(`update green_trap_trial.rooms set payload=jsonb_set(payload,'{rooms,0,deadline}',
+    to_jsonb((extract(epoch from clock_timestamp())*1000)::bigint-1000)) where code=$1`, [host.roomCode]);
+  assert.equal((await (await due).json()).game.phase, 'BLIND_ACTION');
+  await page.locator('#lock-action').waitFor();
+  const blindProgress = await page.locator('#phase-progress').evaluate(el => el.value);
+  assert.ok(blindProgress > 40 && blindProgress <= 60, `Expected synced BLIND_ACTION deadline, got ${blindProgress}`);
+  assert.equal(await page.locator('#connection').textContent(), '● Trực tuyến');
+  assert.deepEqual(pageErrors, []);
+});
+
 test('result preserves the winner, limits the projection and survives departure and code reuse', browserTest, async t => {
   const f = await fixture(t);
   const { host, guests, first } = await play(f);

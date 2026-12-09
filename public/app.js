@@ -13,7 +13,7 @@ const isDlgOpen=el=>compat.isDialogOpen?compat.isDialogOpen(el):Boolean(el&&el.o
 const focusEl=(el,opts)=>compat.safeFocus?compat.safeFocus(el,opts):el?.focus?.(opts);
 const canStream=res=>compat.supportsReadableStream?compat.supportsReadableStream(res):Boolean(res?.body?.getReader&&typeof TextDecoder!=='undefined');
 let session=null,snapshot=null,aborter=null,delay=750,clock=null,requesting=false,statementDraft=null,actionDraft=null;
-let clockAnchor=null,peopleOpen=false,endingLeaveSent=false;
+let clockAnchor=null,serverClockAnchor=null,peopleOpen=false,endingLeaveSent=false;
 let inFlightStateRead=null,stateValidator=null,pendingSyncTimer=0,pendingSyncNotice=false,streamFailures=0;
 let lastStatementDraftJson=null,lastActionDraftJson=null;
 let kickConfirmationId=null,kickSubmittingId=null;
@@ -203,6 +203,7 @@ function acceptSnapshot(value,skipFeedback=true,burnFeedback=true){
  if(snapshot&&snapshot.room.code===value.room.code&&snapshot.room.revision>value.room.revision)return;
  clearPendingSync();
  if(document.body.dataset.connectionState==='offline'||document.body.dataset.connectionState==='reconnecting'){document.body.dataset.connectionState='online';}
+ anchorServerClock(value.serverTime);
  synchronizeClock(value);
  if(snapshot?.room.code===value.room.code&&typeof value.room.revision==='number'&&snapshot.room.revision===value.room.revision){
   ensureSocialSetup();
@@ -297,6 +298,14 @@ function finishClientSession(value){if(value.game?.phase!=='GAME_OVER'||!session
 function remainingMilliseconds(){return clockAnchor?Math.max(0,clockAnchor.remaining-(performance.now()-clockAnchor.at)):0;}
 function remainingSeconds(){return Math.ceil(remainingMilliseconds()/1000);}
 function scheduleClock(){if(!clock&&(clockAnchor||actionBurnHold)&&!document.hidden)clock=requestAnimationFrame(paintClock);}
+function anchorServerClock(serverTime){
+ if(!Number.isFinite(serverTime))return;
+ serverClockAnchor={serverTime,at:performance.now()};
+}
+function estimatedServerTime(){
+ if(!serverClockAnchor)return snapshot?.serverTime;
+ return Math.round(serverClockAnchor.serverTime+Math.max(0,performance.now()-serverClockAnchor.at));
+}
 function synchronizeClock(value){
  if(!value.deadline||value.game?.phase==='GAME_OVER'){clockAnchor=null;cancelAnimationFrame(clock);clock=null;return;}
  const key=[value.room.code,value.game?.gameId,value.game?.round,value.game?.phase,value.deadline].join(':');
@@ -328,7 +337,7 @@ function showToast(message,kind='error',duration=4700){
  toastTimer=setTimeout(()=>{toast.classList.remove('show');document.body.classList.remove('copy-confirmed');},duration);
 }
 const gameError=e=>showToast(e.message||'Đã xảy ra lỗi');
-const save=()=>{if(session)safeStorage.set(storeKey,JSON.stringify(session));else{stateValidator=null;pendingRequests.clear();safeStorage.remove(storeKey);safeStorage.remove('green-impact-finished-game');}};
+const save=()=>{if(session)safeStorage.set(storeKey,JSON.stringify(session));else{stateValidator=null;serverClockAnchor=null;pendingRequests.clear();safeStorage.remove(storeKey);safeStorage.remove('green-impact-finished-game');}};
 const statementDraftKey=(game,player)=>[game?.gameId||'',game?.round??'',player?.id||''].join(':');
 function persistStatementDraft(){
  if(!snapshot?.game||snapshot.game.phase!=='DEBATE')return;
@@ -448,11 +457,22 @@ const readState=async(signal)=>{
    r=await fetch(`/api/state?room=${current.roomCode}`,options);
    if(session!==current||signal?.aborted)return;
    if(r.status===304){
-    const serverTime=Number(r.headers.get('X-Server-Time'));
-    if(!validator||!r.headers.has('X-Server-Time')||!Number.isFinite(serverTime))throw Error('Phản hồi đồng bộ không hợp lệ.');
+    const rawServerTime=r.headers.get('X-Server-Time');
+    const hasServerTime=rawServerTime!==null&&rawServerTime.trim()!=='';
+    const headerServerTime=hasServerTime?Number(rawServerTime):NaN;
+    if(!validator||(hasServerTime&&!Number.isFinite(headerServerTime)))throw Error('Phản hồi đồng bộ không hợp lệ.');
     if(stateValidator===validator&&snapshot?.room.code===current.roomCode){
      if(document.body.dataset.connectionState==='offline'||document.body.dataset.connectionState==='reconnecting'){document.body.dataset.connectionState='online';}
-     snapshot.serverTime=serverTime;synchronizeClock(snapshot);clearPendingSync();
+     clearPendingSync();
+     if(!pendingSyncNotice)statusEl.textContent='● Trực tuyến';
+     if(hasServerTime){
+      snapshot.serverTime=headerServerTime;
+      anchorServerClock(headerServerTime);
+     }else{
+      const monotonicTime=estimatedServerTime();
+      if(Number.isFinite(monotonicTime))snapshot.serverTime=monotonicTime;
+     }
+     synchronizeClock(snapshot);
     }
     return snapshot;
    }
@@ -524,7 +544,7 @@ function onSession(s) {
  }
  clearEntryDraft();
  compat.activateDeferredStyles?.(true);
- session=s;stateValidator=null;save();app.innerHTML='';streamFailures=0;
+ session=s;stateValidator=null;serverClockAnchor=null;save();app.innerHTML='';streamFailures=0;
  try{
   const result=JSON.parse(safeStorage.get('green-impact-finished-game')||'null');
   if(result?.roomCode===s.roomCode&&result.playerId===s.playerId&&result.view?.game?.phase==='GAME_OVER'){
