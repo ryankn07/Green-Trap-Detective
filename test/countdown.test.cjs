@@ -11,7 +11,7 @@ test('countdown drains continuously and never refills on a same-phase snapshot',
   browser=await chromium.launch({channel:process.env.BROWSER_CHANNEL||'chrome',headless:true});
   const page=await browser.newPage({viewport:{width:1440,height:900}});
   await page.addInitScript(session=>sessionStorage.setItem('green-impact-multiplayer-session',JSON.stringify(session)),{roomCode:room.code,playerId:player.id,token:player.secret});
-  await page.goto('http://127.0.0.1:'+server.address().port);await page.locator('#start').click();await page.locator('#phase-progress').waitFor();
+  await page.goto('http://127.0.0.1:'+server.address().port);await page.locator('#start').click();await page.locator('#phase-progress').waitFor();await page.locator('.gi-phase-transition').waitFor({state:'detached'});
   const sample=()=>page.evaluate(()=>new Promise(resolve=>{
    const values=[],start=performance.now();
    function frame(now){values.push(document.querySelector('#phase-progress').value);if(now-start<1200)requestAnimationFrame(frame);else resolve(values);}

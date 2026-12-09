@@ -695,7 +695,7 @@ function kickConfirmation(player){
 }
 function kickScribble(animated){return '<svg class="kick-scribble" viewBox="0 0 200 100" preserveAspectRatio="none" aria-hidden="true"><path pathLength="1" d="m8 20 163-10L13 34 184 22 8 49 190 36 9 65 185 52 13 81 189 67 29 92 184 82"/></svg>'+(animated?'<span class="kick-pencil" aria-hidden="true">✎</span>':'');}
 function playerAvatar(player){
- return player.avatarId?window.GreenTrapSocial.avatarPicture(player.avatarId):'<span class="avatar-artwork">'+escapeHTML(player.name.charAt(0).toUpperCase())+'</span>';
+ return player.avatarId&&window.GreenTrapSocial?.avatarPicture?window.GreenTrapSocial.avatarPicture(player.avatarId):'<span class="avatar-artwork">'+escapeHTML(player.name.charAt(0).toUpperCase())+'</span>';
 }
 function playerList(s){
  const players=s.room.players.slice();
@@ -853,9 +853,16 @@ function render(previous){if(!snapshot||!session)return;const s=snapshot;const m
  document.body.classList.toggle('gi-ending',s.game?.phase==='GAME_OVER');
  if(!s.game){clearStatementDraft();clearActionDraft();app.innerHTML=`<section class="grid lobby"><div class="column"><div class="card lobby-invite"><span class="eyebrow">Phòng chờ<svg class="lobby-title-stroke" viewBox="0 0 188 16" aria-hidden="true"><path d="M2 9C45 3 99 2 185 7M16 14C61 8 114 9 164 11"/></svg></span><h1>Phòng ${escapeHTML(s.room.code)}</h1><p>Mời bạn bè vào phòng trước khi bắt đầu ván.</p><div class="code mono">${escapeHTML(s.room.code)}</div><div class="actions"><button id="copy" class="primary">Sao chép link mời</button>${host?`<button id="start">Bắt đầu ván</button>`:'<span class="note">Đợi chủ phòng bắt đầu…</span>'}</div></div><div class="card lobby-members"><h2>Người chơi (${s.room.players.length}${s.room.maxPlayers?' / '+s.room.maxPlayers:''})</h2><div class="people" tabindex="0" role="region" aria-label="Danh sách thành viên">${playerList(s)}</div>${lobbyExpeditionArt()}</div></div><div class="column"><div class="card lobby-rules"><h2>Cách chơi</h2><p>Mỗi người nhận một vai trò bí mật và 2 xu khi bắt đầu. Thảo luận tối đa 10 dự án, rồi chọn đầu tư 1 xu hoặc giữ lại. Bạn cũng có thể kiểm chứng vai trò (3 xu) hoặc góp xu trục xuất người chơi (cần tổng cộng 5 xu).</p><button type="button" id="rules-open" class="rules-open" data-open-rules aria-haspopup="dialog" aria-controls="rules-dialog"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M12 6c-3-2-6-2-9-1v15c3-1 6-1 9 1 3-2 6-2 9-1V5c-3-1-6-1-9 1Zm0 0v15"/></svg><span>Xem toàn bộ luật chơi</span></button><button id="leave" >Rời phòng</button></div></div></section>`;syncLobbyLayoutClasses();return;}
  const g=s.game;const latest=lastItem(g.history);let content='';
- if(g.phase==='GAME_OVER'&&window.GreenTrapEnding){
+ if(g.phase==='GAME_OVER'){
   peopleOpen=false;document.body.classList.remove('gi-drawer-open');clearStatementDraft();clearActionDraft();
-  app.innerHTML=window.GreenTrapEnding.render(s,playerList(s));window.GreenTrapEnding.enhance(app);document.getElementById('ending-title')?.focus({preventScroll:true});return;
+  if(window.GreenTrapEnding){
+   app.innerHTML=window.GreenTrapEnding.render(s,playerList(s));window.GreenTrapEnding.enhance(app);document.getElementById('ending-title')?.focus({preventScroll:true});
+  }else{
+   const historyHtml=(g.history||[]).map(h=>'<div>Lượt '+h.round+': '+escapeHTML(h.projectTitle)+' · '+(h.approved?'Thông qua':'Bác bỏ')+' · <span class="gi-verdict" data-verdict="'+escapeHTML(h.verdictLabel)+'">'+escapeHTML(h.verdictLabel)+'</span></div>').join('')||'<p class="tiny">Chưa có lượt công bố.</p>';
+   app.innerHTML=`<section class="card gi-ending-fallback"><span class="eyebrow">KẾT THÚC VÁN</span><h1 id="ending-title">${g.outcome?.winner==='DRAW'?'HÒA':escapeHTML(labelRole(g.outcome?.winner))+' CHIẾN THẮNG'}</h1><p>Lý do: ${escapeHTML(outcomeText[g.outcome?.reason]||'Ván đã kết thúc')}</p><p>Dự án Bảo vệ thông qua: ${g.approvedProtectorCount??0} · Dự án Phá hoại thông qua: ${g.approvedSaboteurCount??0}</p><div class="people" role="region" aria-label="Danh sách thành viên">${playerList(s)}</div><details class="gi-history"><summary>Nhật ký · ${(g.history||[]).length} lượt</summary><div class="hist">${historyHtml}</div></details><div class="actions"><button id="home" class="primary">Về trang đầu</button></div></section>`;
+   document.getElementById('ending-title')?.focus({preventScroll:true});
+  }
+  return;
  }
  if(g.phase==='DEBATE'){
  content=`${!me.isAlive?'<p class="note">Bạn đã bị loại và đang theo dõi trận.</p>':g.players.find(p=>p.id===me.id)?.hasStatement?'<div class="note">Đã gửi ý kiến. Chờ hết thời gian thảo luận.</div>':`<form id="statement"><label class="gi-stance-select">Quan điểm<select id="stance"><option value="UNSURE">Chưa chắc chắn</option><option value="SUPPORT">Ủng hộ</option><option value="OPPOSE">Phản đối</option></select></label><label class="gi-statement-reason-label">Lý do<textarea id="statement-text" maxlength="500" required placeholder="Ví dụ: dự án cần làm rõ tác động tới hệ sinh thái..."></textarea></label><span class="gi-statement-counter" id="statement-counter">0 / 500</span><button type="submit" class="primary">Gửi ý kiến công khai</button></form><dialog id="statement-choice" class="gi-statement-choice" aria-labelledby="statement-choice-title"><h2 id="statement-choice-title">Quan điểm của bạn?</h2><div class="gi-stance-choices" role="group" aria-label="Chọn quan điểm"><button type="button" data-stance="SUPPORT" aria-pressed="false">Ủng hộ</button><button type="button" data-stance="UNSURE" aria-pressed="true">Chưa chắc</button><button type="button" data-stance="OPPOSE" aria-pressed="false">Phản đối</button></div><div class="gi-choice-actions"><button type="button" id="edit-statement">Sửa ý kiến</button><button type="button" id="confirm-statement" class="primary">Gửi ý kiến</button></div></dialog>`}`;
@@ -1084,7 +1091,17 @@ window.addEventListener('resize',hideRoleText);
 const inviteCode=new URLSearchParams(location.search).get('room')?.toUpperCase();
 const invitedRoom=inviteCode&&/^[A-Z2-9]{6}$/.test(inviteCode)?inviteCode:null;
 const onSecondaryReady=compat.whenSecondaryReady||(fn=>fn());
-onSecondaryReady(()=>{ensureSocialSetup();if(snapshot)window.GreenTrapSocial?.receive(snapshot,null);});
+function syncSecondaryModules(){
+ ensureSocialSetup();
+ if(!snapshot)return;
+ window.GreenTrapSocial?.receive(snapshot,null);
+ window.GreenTrapTutorial?.receive(snapshot);
+ window.GreenTrapActionFX?.receive(snapshot,null);
+ if(!snapshot.game&&window.GreenTrapSocial?.avatarPicture&&snapshot.room?.players?.some(p=>p.avatarId))refreshPlayerLists();
+ if(snapshot.game?.phase==='GAME_OVER'&&window.GreenTrapEnding&&!app.querySelector('.gi-ending-screen'))render(snapshot);
+}
+onSecondaryReady(syncSecondaryModules);
+compat.onSecondaryRecovered?.(syncSecondaryModules);
 const saved=safeStorage.get(storeKey);
 if(saved){
  try{

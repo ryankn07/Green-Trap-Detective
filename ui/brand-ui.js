@@ -321,8 +321,33 @@
 
   var secondaryAssetsLoaded=false;
   var secondaryReady=false;
+  var secondaryReadyTimer=0;
   var secondaryReadyQueue=[];
+  var secondaryRecoveryQueue=[];
+  var failedCss=[];
+  var failedScripts=[];
+  var cssHrefs=['/ending.css','/rules.css','/action-fx.css','/lobby-social.css'];
+  var scriptSrcs=[
+    '/card-webp-manifest.js',
+    '/tutorial-ui.js',
+    '/rules-ui.js',
+    '/action-fx.js',
+    '/ending-ui.js',
+    '/motion.js',
+    '/lobby-social.js',
+    '/card-ui.js'
+  ];
+  function populateFallbackSideCards(){
+    var imgs=document.querySelectorAll('picture[data-side-webp][data-fallback] > img');
+    for(var i=0;i<imgs.length;i++){
+      var img=imgs[i];
+      if(!img.getAttribute('src')&&img.parentElement&&img.parentElement.dataset.fallback){
+        img.src=img.parentElement.dataset.fallback;
+      }
+    }
+  }
   function flushSecondaryReady(){
+    if(secondaryReadyTimer){clearTimeout(secondaryReadyTimer);secondaryReadyTimer=0;}
     if(secondaryReady)return;
     secondaryReady=true;
     var q=secondaryReadyQueue.splice(0,secondaryReadyQueue.length);
@@ -338,6 +363,53 @@
     }
     secondaryReadyQueue.push(fn);
   }
+  function onSecondaryRecovered(fn){
+    if(typeof fn!=='function')return;
+    secondaryRecoveryQueue.push(fn);
+  }
+  function flushSecondaryRecovered(){
+    for(var i=0;i<secondaryRecoveryQueue.length;i++){
+      try{secondaryRecoveryQueue[i]();}catch(_err){}
+    }
+  }
+  function loadCssAsset(href){
+    if(document.querySelector('link[rel="stylesheet"][href="'+href+'"]'))return;
+    var link=document.createElement('link');
+    link.rel='stylesheet';
+    link.href=href;
+    link.dataset.deferCss='1';
+    link.addEventListener('error',function(){
+      if(link.parentNode)link.parentNode.removeChild(link);
+      if(failedCss.indexOf(href)===-1)failedCss.push(href);
+    },{once:true});
+    document.head.appendChild(link);
+  }
+  function loadScriptBatch(srcs,onDone){
+    var lastScript=null;
+    for(var j=0;j<srcs.length;j++){
+      (function(src){
+        if(document.querySelector('script[src="'+src+'"]'))return;
+        var script=document.createElement('script');
+        script.src=src;
+        script.async=false;
+        script.addEventListener('error',function(){
+          if(script.parentNode)script.parentNode.removeChild(script);
+          if(failedScripts.indexOf(src)===-1)failedScripts.push(src);
+          if(src==='/card-ui.js')populateFallbackSideCards();
+        },{once:true});
+        document.head.appendChild(script);
+        lastScript=script;
+      })(srcs[j]);
+    }
+    if(!lastScript){
+      onDone();
+      return;
+    }
+    var settled=false;
+    var finish=function(){if(settled)return;settled=true;onDone();};
+    lastScript.addEventListener('load',finish,{once:true});
+    lastScript.addEventListener('error',finish,{once:true});
+  }
   function loadSecondaryAssets(){
     if(secondaryAssetsLoaded)return;
     if(!document.head||!document.getElementById('app')){
@@ -346,50 +418,35 @@
       return;
     }
     secondaryAssetsLoaded=true;
-    var cssHrefs=['/ending.css','/rules.css','/action-fx.css','/lobby-social.css'];
-    for(var i=0;i<cssHrefs.length;i++){
-      var href=cssHrefs[i];
-      if(document.querySelector('link[rel="stylesheet"][href="'+href+'"]'))continue;
-      var link=document.createElement('link');
-      link.rel='stylesheet';
-      link.href=href;
-      link.dataset.deferCss='1';
-      document.head.appendChild(link);
-    }
-    var scriptSrcs=[
-      '/card-webp-manifest.js',
-      '/tutorial-ui.js',
-      '/rules-ui.js',
-      '/action-fx.js',
-      '/ending-ui.js',
-      '/motion.js',
-      '/lobby-social.js',
-      '/card-ui.js'
-    ];
-    var lastScript=null;
-    for(var j=0;j<scriptSrcs.length;j++){
-      var src=scriptSrcs[j];
-      if(document.querySelector('script[src="'+src+'"]'))continue;
-      var script=document.createElement('script');
-      script.src=src;
-      script.async=false;
-      document.head.appendChild(script);
-      lastScript=script;
-    }
-    if(!lastScript){
+    secondaryReadyTimer=setTimeout(function(){
+      populateFallbackSideCards();
       flushSecondaryReady();
-      return;
+    },2500);
+    for(var i=0;i<cssHrefs.length;i++)loadCssAsset(cssHrefs[i]);
+    loadScriptBatch(scriptSrcs,flushSecondaryReady);
+  }
+  function retryFailedSecondaryAssets(){
+    if(!document.head||!document.getElementById('app'))return;
+    if(!failedCss.length&&!failedScripts.length)return;
+    var cssRetry=failedCss.splice(0,failedCss.length);
+    for(var i=0;i<cssRetry.length;i++)loadCssAsset(cssRetry[i]);
+    var scriptRetry=failedScripts.splice(0,failedScripts.length);
+    var ordered=[];
+    for(var j=0;j<scriptSrcs.length;j++){
+      if(scriptRetry.indexOf(scriptSrcs[j])!==-1)ordered.push(scriptSrcs[j]);
     }
-    lastScript.addEventListener('load',flushSecondaryReady,{once:true});
-    lastScript.addEventListener('error',flushSecondaryReady,{once:true});
+    if(ordered.length)loadScriptBatch(ordered,flushSecondaryRecovered);
+    else flushSecondaryRecovered();
   }
   function activateDeferredStyles(){
     var deferredStyles=document.querySelectorAll("link[data-defer-css]");
     for(var d=0;d<deferredStyles.length;d++){
       if(deferredStyles[d].media!=="all")deferredStyles[d].media="all";
     }
-    loadSecondaryAssets();
+    if(!secondaryAssetsLoaded)loadSecondaryAssets();
+    else retryFailedSecondaryAssets();
   }
+  if(root.addEventListener)root.addEventListener('online',retryFailedSecondaryAssets);
   activateDeferredStyles();
 
   root.GreenTrapCompat={
@@ -410,6 +467,7 @@
     supportsReadableStream:supportsReadableStream,
     escapeCSS:escapeCSS,
     activateDeferredStyles:activateDeferredStyles,
-    whenSecondaryReady:whenSecondaryReady
+    whenSecondaryReady:whenSecondaryReady,
+    onSecondaryRecovered:onSecondaryRecovered
   };
 })(typeof window==='undefined'?globalThis:window);

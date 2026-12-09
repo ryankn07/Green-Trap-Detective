@@ -301,3 +301,94 @@ test('weak-network mode optimizes media loading and recovers images/videos when 
     await browser.close();
   }
 });
+
+test('lazy-loaded CSS/JS failures degrade safely and recover when online returns', { skip: !playwrightPath, timeout: 60000 }, async () => {
+  const { chromium } = require(playwrightPath);
+  const browser = await chromium.launch({ channel: process.env.BROWSER_CHANNEL || 'chrome', headless: true });
+  try {
+    const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+    let failLazy = true;
+    const requestedAfterRecovery = new Set();
+    await context.route(/\/(?:ending-ui\.js|lobby-social\.js|card-ui\.js|ending\.css|action-fx\.css)$/, route => {
+      const u = new URL(route.request().url()).pathname;
+      if (failLazy) return route.fulfill({ status: 500, body: '' });
+      requestedAfterRecovery.add(u);
+      return route.continue();
+    });
+
+    // 1. Homepage: card-ui.js 500 still populates side-card fallback PNGs cleanly
+    const homePage = await context.newPage();
+    const homeErrors = [];
+    homePage.on('pageerror', e => homeErrors.push(e.message));
+    await homePage.goto(base, { waitUntil: 'load' });
+    await homePage.waitForFunction(() =>
+      [...document.querySelectorAll('.welcome-card-left img, .welcome-card-right img')]
+        .every(img => img.complete && img.naturalWidth > 0 && /\/cards\/PROJ_(?:11|25)\.png$/.test(img.currentSrc))
+    );
+    assert.deepEqual(homeErrors, [], 'homepage side-card fallback must produce zero pageerrors');
+    await homePage.close();
+
+    // 2. Lobby: lobby-social.js 500 renders player avatar initial fallback with zero crash
+    const { room, player } = manager.create('LazyHost');
+    manager.setAvatar(room, player, 'a02');
+    manager.connected(room, player);
+    const lobbyPage = await context.newPage();
+    const lobbyErrors = [];
+    lobbyPage.on('pageerror', e => lobbyErrors.push(e.message));
+    await lobbyPage.addInitScript(s => {
+      sessionStorage.setItem('green-impact-multiplayer-session', JSON.stringify(s));
+    }, { roomCode: room.code, playerId: player.id, token: player.secret });
+    await lobbyPage.goto(base, { waitUntil: 'load' });
+    await lobbyPage.locator('.lobby-members .person .avatar-artwork').waitFor();
+    assert.deepEqual(lobbyErrors, [], 'lobby must render cleanly when lobby-social.js fails to load');
+    await lobbyPage.close();
+
+    // 3. Cached archive GAME_OVER: ending-ui.js 500 renders .gi-ending-fallback and upgrades on online recovery
+    const endingPage = await context.newPage();
+    const endingErrors = [];
+    endingPage.on('pageerror', e => endingErrors.push(e.message));
+    const pid = '11111111-1111-4111-8111-111111111111';
+    const archiveView = {
+      room: { code: 'RCVY99', hostId: pid, revision: 12, players: [{ id: pid, name: 'Archive QA', removed: false }], reactions: [] },
+      game: {
+        gameId: '22222222-2222-4222-8222-222222222222',
+        phase: 'GAME_OVER',
+        round: 10,
+        roundLimit: 10,
+        players: [{ id: pid, role: 'PROTECTOR', isAlive: true, eliminatedReason: null, eliminatedByPlayerIds: [] }],
+        history: [],
+        outcome: { winner: 'PROTECTOR', reason: 'TEN_ROUNDS' },
+        approvedProtectorCount: 6,
+        approvedSaboteurCount: 2,
+        myPlayer: { id: pid }
+      },
+      resultExpiresAt: Date.now() + 60000,
+      deadline: null,
+      transport: 'archive'
+    };
+    await endingPage.addInitScript(({ s, cached }) => {
+      sessionStorage.setItem('green-impact-multiplayer-session', JSON.stringify(s));
+      sessionStorage.setItem('green-impact-finished-game', JSON.stringify(cached));
+    }, {
+      s: { roomCode: 'RCVY99', playerId: pid, token: 'a'.repeat(64) },
+      cached: { roomCode: 'RCVY99', playerId: pid, view: archiveView }
+    });
+    await endingPage.goto(base, { waitUntil: 'load' });
+    await endingPage.locator('.gi-ending-fallback #ending-title').waitFor();
+    await endingPage.locator('.gi-ending-fallback #home').waitFor();
+    assert.deepEqual(endingErrors, [], 'archive GAME_OVER fallback must not crash without ending-ui.js');
+
+    // Network recovers -> online event reloads failed CSS/JS and upgrades ending screen
+    failLazy = false;
+    await endingPage.evaluate(() => window.dispatchEvent(new Event('online')));
+    await endingPage.locator('.gi-ending-screen').waitFor();
+    assert.deepEqual(endingErrors, [], 'online recovery must upgrade ending screen without pageerrors');
+    for (const asset of ['/ending.css', '/action-fx.css', '/ending-ui.js', '/lobby-social.js', '/card-ui.js']) {
+      assert.ok(requestedAfterRecovery.has(asset), asset + ' must be retried on online recovery');
+    }
+
+    await context.close();
+  } finally {
+    await browser.close();
+  }
+});
