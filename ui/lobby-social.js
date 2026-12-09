@@ -4,7 +4,7 @@
  const openDlg=el=>compat.openDialog?compat.openDialog(el):el.showModal();
  const closeDlg=el=>compat.closeDialog?compat.closeDialog(el):el.close();
  const safeAnimate=(el,frames,opts)=>{if(!el||typeof el.animate!=="function")return null;try{return el.animate(frames,opts);}catch{return null;}};
- const onFinish=(anim,ms,cb)=>{if(compat.whenFinished){compat.whenFinished(anim,ms,cb);return;}if(anim?.finished)anim.finished.catch(()=>{}).finally(cb);else cb();};
+ const onFinish=(anim,ms,cb)=>{if(anim?.finished&&typeof anim.finished.then==="function"){anim.finished.catch(()=>{}).finally(cb);return;}if(compat.whenFinished){compat.whenFinished(anim,ms,cb);return;}cb();};
  function fallbackAvatar(img){
   if(!img||img.tagName!=="IMG")return;
   const pic=img.parentElement;

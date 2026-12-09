@@ -37,7 +37,7 @@
   }
 
   // Shared legacy browser compatibility & Web API fallback layer
-  var memoryStore=new Map();
+  var memoryStore=null;
   var storage={
     get:function(key){
       try{
@@ -46,17 +46,18 @@
           if(val!==null)return val;
         }
       }catch(_){}
-      return memoryStore.has(key)?memoryStore.get(key):null;
+      return memoryStore&&memoryStore.has(key)?memoryStore.get(key):null;
     },
     set:function(key,value){
       var str=String(value);
       try{
-        if(root.sessionStorage){root.sessionStorage.setItem(key,str);memoryStore.delete(key);return;}
+        if(root.sessionStorage){root.sessionStorage.setItem(key,str);if(memoryStore)memoryStore.delete(key);return;}
       }catch(_){}
+      if(!memoryStore)memoryStore=new Map();
       memoryStore.set(key,str);
     },
     remove:function(key){
-      memoryStore.delete(key);
+      if(memoryStore)memoryStore.delete(key);
       try{if(root.sessionStorage)root.sessionStorage.removeItem(key);}catch(_){}
     }
   };
@@ -156,12 +157,12 @@
   function setInert(el,flag){
     if(!el)return;
     var active=Boolean(flag);
-    try{if('inert' in el)el.inert=active;}catch(_){}
-    if(el.classList)el.classList.toggle('gi-inert-fallback',active);
-    if(!('inert' in el)){
-      if(active)el.setAttribute('aria-hidden','true');
-      else el.removeAttribute('aria-hidden');
+    if('inert' in el){
+      try{el.inert=active;return;}catch(_){}
     }
+    if(el.classList)el.classList.toggle('gi-inert-fallback',active);
+    if(active)el.setAttribute('aria-hidden','true');
+    else el.removeAttribute('aria-hidden');
   }
 
   // Fallback modal dialog stack for Safari < 15.4 and older Android WebViews
@@ -287,12 +288,12 @@
     }
     if(animation.finished&&typeof animation.finished.then==='function'){
       animation.finished.then(finish,finish);
-    }else{
-      var prevFinish=animation.onfinish;
-      var prevCancel=animation.oncancel;
-      animation.onfinish=function(e){if(typeof prevFinish==='function')try{prevFinish.call(this,e);}catch(_){}finish();};
-      animation.oncancel=function(e){if(typeof prevCancel==='function')try{prevCancel.call(this,e);}catch(_){}finish();};
+      return;
     }
+    var prevFinish=animation.onfinish;
+    var prevCancel=animation.oncancel;
+    animation.onfinish=function(e){if(typeof prevFinish==='function')try{prevFinish.call(this,e);}catch(_){}finish();};
+    animation.oncancel=function(e){if(typeof prevCancel==='function')try{prevCancel.call(this,e);}catch(_){}finish();};
     timer=setTimeout(finish,Math.max(50,(Number(fallbackMs)||300)+120));
   }
 
@@ -318,16 +319,78 @@
     return String(value).replace(/[^a-zA-Z0-9_-]/g,'\\$&');
   }
 
-  var deferredStyles=document.querySelectorAll("link[data-defer-css]");
-  for(var d=0;d<deferredStyles.length;d++){
-    (function(link){
-      var activate=function(){if(link.media!=="all")link.media="all";};
-      if(link.sheet){activate();return;}
-      link.addEventListener("load",activate,{once:true});
-      link.addEventListener("error",activate,{once:true});
-      setTimeout(activate,4000);
-    })(deferredStyles[d]);
+  var secondaryAssetsLoaded=false;
+  var secondaryReady=false;
+  var secondaryReadyQueue=[];
+  function flushSecondaryReady(){
+    if(secondaryReady)return;
+    secondaryReady=true;
+    var q=secondaryReadyQueue.splice(0,secondaryReadyQueue.length);
+    for(var i=0;i<q.length;i++){
+      try{q[i]();}catch(_err){}
+    }
   }
+  function whenSecondaryReady(fn){
+    if(typeof fn!=='function')return;
+    if(secondaryReady){
+      fn();
+      return;
+    }
+    secondaryReadyQueue.push(fn);
+  }
+  function loadSecondaryAssets(){
+    if(secondaryAssetsLoaded)return;
+    if(!document.head||!document.getElementById('app')){
+      secondaryAssetsLoaded=true;
+      flushSecondaryReady();
+      return;
+    }
+    secondaryAssetsLoaded=true;
+    var cssHrefs=['/ending.css','/rules.css','/action-fx.css','/lobby-social.css'];
+    for(var i=0;i<cssHrefs.length;i++){
+      var href=cssHrefs[i];
+      if(document.querySelector('link[rel="stylesheet"][href="'+href+'"]'))continue;
+      var link=document.createElement('link');
+      link.rel='stylesheet';
+      link.href=href;
+      link.dataset.deferCss='1';
+      document.head.appendChild(link);
+    }
+    var scriptSrcs=[
+      '/card-webp-manifest.js',
+      '/tutorial-ui.js',
+      '/rules-ui.js',
+      '/action-fx.js',
+      '/ending-ui.js',
+      '/motion.js',
+      '/lobby-social.js',
+      '/card-ui.js'
+    ];
+    var lastScript=null;
+    for(var j=0;j<scriptSrcs.length;j++){
+      var src=scriptSrcs[j];
+      if(document.querySelector('script[src="'+src+'"]'))continue;
+      var script=document.createElement('script');
+      script.src=src;
+      script.async=false;
+      document.head.appendChild(script);
+      lastScript=script;
+    }
+    if(!lastScript){
+      flushSecondaryReady();
+      return;
+    }
+    lastScript.addEventListener('load',flushSecondaryReady,{once:true});
+    lastScript.addEventListener('error',flushSecondaryReady,{once:true});
+  }
+  function activateDeferredStyles(){
+    var deferredStyles=document.querySelectorAll("link[data-defer-css]");
+    for(var d=0;d<deferredStyles.length;d++){
+      if(deferredStyles[d].media!=="all")deferredStyles[d].media="all";
+    }
+    loadSecondaryAssets();
+  }
+  activateDeferredStyles();
 
   root.GreenTrapCompat={
     storage:storage,
@@ -345,6 +408,8 @@
     whenFinished:whenFinished,
     isConstrainedNetwork:isConstrainedNetwork,
     supportsReadableStream:supportsReadableStream,
-    escapeCSS:escapeCSS
+    escapeCSS:escapeCSS,
+    activateDeferredStyles:activateDeferredStyles,
+    whenSecondaryReady:whenSecondaryReady
   };
 })(typeof window==='undefined'?globalThis:window);

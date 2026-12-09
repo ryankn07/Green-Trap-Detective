@@ -108,6 +108,23 @@
     root.querySelectorAll("picture:not(.gi-brand-picture)").forEach(picture => {
       if (picture.dataset.cardFallbackBound) return;
       const image = picture.querySelector("img");
+      const sideWebp = picture.dataset.sideWebp;
+      if (sideWebp && image) {
+        const fallbackPath = picture.dataset.fallback || image.getAttribute("src") || "";
+        const id = fallbackPath.match(/^\/cards\/([A-Z0-9_]+)\.png$/)?.[1];
+        if (id) applyCardIdAttributes(picture, id);
+        if (fallbackPath && !picture.dataset.fallback) picture.dataset.fallback = fallbackPath;
+        picture.dataset.cardImage = "1";
+        bindCardPicture(picture);
+        if (!constrained && !picture.dataset.cardWebpFailed) {
+          const source = document.createElement("source");
+          source.type = "image/webp";
+          source.srcset = sideWebp;
+          picture.prepend(source);
+        }
+        if (fallbackPath && image.getAttribute("src") !== fallbackPath) image.src = fallbackPath;
+        return;
+      }
       const hdSource = Array.from(picture.querySelectorAll("source")).find(source =>
         /^\/cards-hd\//.test(source.getAttribute("srcset") || "")
       );
@@ -116,10 +133,7 @@
       const id = (hdPath.match(/^\/cards-hd\/([A-Z0-9_]+)\.png$/)?.[1])
         || (fallbackPath.match(/^\/cards\/([A-Z0-9_]+)\.png$/)?.[1]);
       if (id) applyCardIdAttributes(picture, id);
-      if (constrained && picture.closest(".welcome-card-left, .welcome-card-right") && fallbackPath) {
-        picture.querySelectorAll("source").forEach(s => s.remove());
-        if (image && image.getAttribute("src") !== fallbackPath) image.src = fallbackPath;
-      } else if (id && hdSource) {
+      if (id && hdSource) {
         if (hdSource.type !== "image/png") hdSource.type = "image/png";
         addWebpSource(picture, id, hdSource);
       }
@@ -302,9 +316,19 @@
     if (scheduled) return;
     // Clock/statement text changes need no image work. Only new card-bearing
     // elements from the renderer can introduce a picture or role to enhance.
-    const addedCard = records.some(record => Array.from(record.addedNodes).some(node =>
-      node.nodeType === 1 && node.isConnected && (node.matches(pendingCard) || node.querySelector(pendingCard))
-    ));
+    let addedCard = false;
+    for (let i = 0; i < records.length && !addedCard; i++) {
+      const added = records[i].addedNodes;
+      for (let j = 0; j < added.length; j++) {
+        const node = added[j];
+        if (node.nodeType !== 1 || !node.isConnected) continue;
+        if (node.id === "skip-discussion" || node.classList.contains("gi-statement") || node.classList.contains("gi-clock-fire") || node.classList.contains("gi-clock-burn-layer")) continue;
+        if (node.matches(pendingCard) || node.querySelector(pendingCard)) {
+          addedCard = true;
+          break;
+        }
+      }
+    }
     if (!addedCard) return;
     scheduled = true;
     queueMicrotask(() => { scheduled = false; enhance(); });

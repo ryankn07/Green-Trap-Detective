@@ -4,7 +4,7 @@
  const onFinish=(anim,ms,cb)=>{if(anim&&anim.finished){anim.finished.catch(()=>{}).finally(cb);return;}if(compat.whenFinished){compat.whenFinished(anim,ms,cb);return;}cb();};
  const reduced=matchMedia('(prefers-reduced-motion: reduce)');
  const flying=new Set(),animations=new Set(),locked=new Set(),inspected=new Set(),pendingInspections=new Set();
- let context=null,view=null,draft=null,layer=null,queued=0,peekCard=null,peekTicket=0;
+ let context=null,view=null,draft=null,layer=null,queued=0,peekCard=null,peekTicket=0,hasDraft=false;
  const peekAnimations=new Set();
  const icons={inspect:'<path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/>',expel:'<circle cx="12" cy="12" r="7"/><path d="M12 2v5m0 10v5M2 12h5m10 0h5m-8-8 6 6m0-6-6 6"/>'};
  const identity=value=>value?.game?value.room.code+':'+value.game.gameId+':'+value.game.myPlayer.id:null;
@@ -127,6 +127,8 @@
   for(const node of flying)node.remove();flying.clear();layer?.remove();layer=null;
  }
  function clearDraft(){
+  if(!hasDraft)return;
+  hasDraft=false;
   for(const row of document.querySelectorAll('[data-action-target]'))row.removeAttribute('data-action-target');
   const panel=document.querySelector('.gi-action-panel');if(panel){delete panel.dataset.actionKind;delete panel.dataset.actionAffordable;}
  }
@@ -139,6 +141,7 @@
   const previous=draft;draft=next;clearDraft();
   const panel=form.closest('.gi-action-panel');panel.dataset.actionKind=bank.toLowerCase();panel.dataset.actionAffordable=String(affordable);
   if(bank!=='NONE')for(const row of document.querySelectorAll('.gi-area-players .person[data-player-id]'))if(row.dataset.playerId===target)row.dataset.actionTarget=bank.toLowerCase();
+  hasDraft=true;
   if(!animate||!previous||previous.key!==next.key||JSON.stringify(previous)===JSON.stringify(next))return;
   if(!affordable){pulse(form.querySelector('#action-cost'),'unaffordable','#c27b68');return;}
   if(previous.invest!==invest){pulse(form.querySelector('.choice'),'invest','#8fac6d');pulse(firstVisible('.gi-desktop-wallet img,.gi-top-wallet img'),'wallet');}
@@ -187,7 +190,7 @@
   }
  }
  function resume(){
-  if(document.hidden||document.querySelector('.gi-phase-transition,.gi-clock-fire,dialog[open]'))return;
+  if(!pendingInspections.size||document.hidden||document.querySelector('.gi-phase-transition,.gi-clock-fire,dialog[open]'))return;
   for(const row of document.querySelectorAll('.gi-inspection-result')){
    const key=row.dataset.inspectionRound+':'+row.dataset.inspectionTarget;
    if(!pendingInspections.has(key)||!onScreen(row))continue;

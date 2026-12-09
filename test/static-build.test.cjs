@@ -25,10 +25,12 @@ test('Vercel build includes the shared client and HD cards but no private server
  }
  assert.match(home,/<source type="image\/webp" srcset="\/cards-hd-webp\/PROJ_01\.webp"><source type="image\/png" srcset="\/cards-hd\/PROJ_01\.png"><img src="\/cards-hd\/PROJ_01\.png"[^>]*fetchpriority="high"/,'front hero card keeps native HD priority');
  for(const id of ['PROJ_11','PROJ_25']){
-  assert.match(home,new RegExp('<img src="\\/cards\\/'+id+'\\.png"[^>]*loading="lazy"[^>]*fetchpriority="low"'),id+' side hero card uses a lazy low-bandwidth thumbnail');
+  assert.match(home,new RegExp('<picture data-card-image data-fallback="\\/cards\\/'+id+'\\.png" data-side-webp="\\/cards-hd-webp\\/'+id+'\\.webp"><img[^>]*loading="lazy"[^>]*fetchpriority="low"'),id+' side hero card defers side-card source selection to avoid double download');
+  assert.doesNotMatch(home,new RegExp('<source[^>]*srcset="\\/cards-hd-webp\\/'+id+'\\.webp"'),id+' static markup omits unconditional WebP source so preload scanner cannot double-download on weak networks');
+  assert.match(home,new RegExp('<noscript><img src="\\/cards\\/'+id+'\\.png"[^>]*loading="lazy"[^>]*fetchpriority="low"'),id+' side hero retains no-JS low-bandwidth PNG fallback');
  }
- assert.match(home,/href="\/cards-hd\/PROJ_11\.png"[^>]*><picture[^>]*><source type="image\/webp" srcset="\/cards-hd-webp\/PROJ_11\.webp"><img src="\/cards\/PROJ_11\.png"/,'side hero uses WebP and retains the thumbnail fallback');
- assert.match(home,/href="\/cards-hd\/PROJ_25\.png"[^>]*><picture[^>]*><source type="image\/webp" srcset="\/cards-hd-webp\/PROJ_25\.webp"><img src="\/cards\/PROJ_25\.png"/,'side hero uses WebP and retains the thumbnail fallback');
+ assert.match(home,/href="\/cards-hd\/PROJ_11\.png"[^>]*><picture[^>]*data-side-webp="\/cards-hd-webp\/PROJ_11\.webp"/,'PROJ_11 side hero links WebP upgrade while keeping thumbnail fallback');
+ assert.match(home,/href="\/cards-hd\/PROJ_25\.png"[^>]*><picture[^>]*data-side-webp="\/cards-hd-webp\/PROJ_25\.webp"/,'PROJ_25 side hero links WebP upgrade while keeping thumbnail fallback');
  const cardUi=fs.readFileSync(path.join(output,'card-ui.js'),'utf8');
  assert.ok(cardUi.includes('cards(?:-hd)?'),'card preview accepts original and HD paths');
 });

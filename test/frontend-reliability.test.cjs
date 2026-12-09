@@ -251,6 +251,29 @@ test('weak-network mode optimizes media loading and recovers images/videos when 
     await page.locator('.welcome-card-left img').waitFor();
     assert.equal(await page.locator('.welcome-card-left source').count(), 0, 'constrained mode strips side-card heavy WebP source');
     assert.equal(await page.locator('.welcome-card-right source').count(), 0, 'constrained mode strips side-card heavy WebP source');
+    await page.waitForFunction(() => [...document.querySelectorAll('.welcome-card-left img,.welcome-card-right img')]
+      .every(img => img.complete && img.naturalWidth > 0 && img.currentSrc.endsWith('.png')));
+    assert.deepEqual(hdRequests, [], 'no speculative HD side-card request may precede the PNG');
+    assert.equal(await page.locator('.welcome-card-left').getAttribute('data-card-id'), 'PROJ_11');
+    assert.equal(await page.locator('.welcome-card-right').getAttribute('data-card-id'), 'PROJ_25');
+
+    // Fast desktop network loads WebP for side cards without double-downloading PNG
+    const desktopContext = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+    const desktopPage = await desktopContext.newPage();
+    const pngSideRequests = [];
+    desktopPage.on('request', req => {
+      const u = new URL(req.url()).pathname;
+      if (u === '/cards/PROJ_11.png' || u === '/cards/PROJ_25.png') pngSideRequests.push(u);
+    });
+    await desktopPage.goto(base, { waitUntil: 'load' });
+    await desktopPage.waitForFunction(() =>
+      document.querySelector('.welcome-card-left img')?.currentSrc.endsWith('/cards-hd-webp/PROJ_11.webp')
+      && document.querySelector('.welcome-card-right img')?.currentSrc.endsWith('/cards-hd-webp/PROJ_25.webp')
+      && document.querySelector('.welcome-card-left img').naturalWidth > 0
+      && document.querySelector('.welcome-card-right img').naturalWidth > 0
+    );
+    assert.deepEqual(pngSideRequests, [], 'fast network must not double-download side-card PNG before WebP');
+    await desktopContext.close();
 
     // Constrained ending sets preload="none"
     await page.goto(base + '/ending.html?ending=good&project=PROJ_01');

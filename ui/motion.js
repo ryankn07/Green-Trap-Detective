@@ -33,8 +33,8 @@
    coins:me?.coins,ready:game?.phase==='DEBATE'?Boolean(game.players.find(p=>p.id===me?.id)?.hasStatement):Boolean(me?.lockedAction),
    people:snapshot.room.players.map(p=>p.id),statements:(game?.currentStatements||[]).map(s=>s.playerId)};
  }
- function capture(snapshot){
-  const frame={previous:facts(snapshot),panel:rect('.gi-action-panel')};
+ function capture(snapshot,inPlace=false){
+  const frame={previous:facts(snapshot),panel:inPlace?null:rect('.gi-action-panel')};
   stop(true);return frame;
  }
  const sceneIdentity=value=>value?(value.room||'')+':'+(value.game||'')+':'+(value.round??'')+':'+(value.phase||''):'';

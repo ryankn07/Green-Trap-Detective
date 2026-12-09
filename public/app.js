@@ -15,6 +15,7 @@ const canStream=res=>compat.supportsReadableStream?compat.supportsReadableStream
 let session=null,snapshot=null,aborter=null,delay=750,clock=null,requesting=false,statementDraft=null,actionDraft=null;
 let clockAnchor=null,peopleOpen=false,endingLeaveSent=false;
 let inFlightStateRead=null,stateValidator=null,pendingSyncTimer=0,pendingSyncNotice=false,streamFailures=0;
+let lastStatementDraftJson=null,lastActionDraftJson=null;
 let kickConfirmationId=null,kickSubmittingId=null;
 const kickEffects=new Map();
 const eliminationEffects=new Map();
@@ -74,14 +75,28 @@ function showPhaseTransition(previous,current){
  phaseScreenTimer=setTimeout(dismiss,duration);
 }
 let actionBurnHold=null;
+function measureActionBurn(hold){
+ const progress=hold.progressEl,header=hold.header;
+ if(!progress?.isConnected||!header?.isConnected)return;
+ const bar=progress.getBoundingClientRect(),headerRect=header.getBoundingClientRect();
+ hold.relLeft=bar.left-headerRect.left;
+ hold.relY=bar.top-headerRect.top+bar.height/2;
+ hold.barWidth=bar.width;
+ hold.headerWidth=headerRect.width;
+ hold.headerHeight=headerRect.height;
+}
 function cancelActionBurn(){
  if(!actionBurnHold)return;
- clearTimeout(actionBurnHold.timer);actionBurnHold.fire.remove();actionBurnHold.burnCanvas.remove();actionBurnHold.header.classList.remove('gi-clock-burning');
+ clearTimeout(actionBurnHold.timer);
+ if(actionBurnHold.onResize)window.removeEventListener('resize',actionBurnHold.onResize);
+ actionBurnHold.fire.remove();actionBurnHold.burnCanvas.remove();actionBurnHold.header.classList.remove('gi-clock-burning');
+ actionBurnHold.particles.length=0;actionBurnHold.burnCanvas.width=0;actionBurnHold.burnCanvas.height=0;
+ actionBurnHold.previous=null;actionBurnHold.context=null;actionBurnHold.glowCanvas=null;actionBurnHold.flameGrad=null;
  actionBurnHold=null;setAppInert(false);
 }
 function finishActionBurn(){
  const hold=actionBurnHold;if(!hold)return;
- const value=snapshot;cancelActionBurn();snapshot=hold.previous;acceptSnapshot(value,false,false);
+ const value=snapshot,prev=hold.previous;cancelActionBurn();snapshot=prev;acceptSnapshot(value,false,false);
 }
 function startActionBurn(previous,value){
  const progress=document.getElementById('phase-progress'),header=progress?.closest('.gi-phase-header');if(!header)return false;
@@ -90,9 +105,26 @@ function startActionBurn(previous,value){
  const burnCanvas=document.createElement('canvas');burnCanvas.className='gi-clock-burn-layer';burnCanvas.setAttribute('aria-hidden','true');
  const fire=document.createElement('span');fire.className='gi-clock-fire';fire.setAttribute('aria-hidden','true');
  fire.innerHTML='<svg viewBox="0 0 28 34"><path class="gi-fire-outer" d="M15 1c2 9-7 11-4 18-4-1-5-5-4-8C-4 22 3 33 14 33s18-12 9-23c1 6-2 8-3 8C23 10 16 7 15 1Z"/><path class="gi-fire-inner" d="M14 16c2 5-3 7-2 10-2 0-3-2-3-3-3 6 1 10 5 10 6 0 9-7 5-11 0 3-2 4-2 4 1-4-2-7-3-10Z"/></svg><i></i><i></i>';
- actionBurnHold={previous,header,fire,burnCanvas,context:burnCanvas.getContext('2d'),particles:[],lastPaint:performance.now(),from:Math.max(0,progress.value),started:performance.now(),duration,reduced};
+ const ctx=burnCanvas.getContext('2d');
+ let glowCanvas=null,flameGrad=null;
+ if(ctx&&!reduced){
+  glowCanvas=document.createElement('canvas');glowCanvas.width=96;glowCanvas.height=64;
+  const gctx=glowCanvas.getContext('2d');
+  if(gctx){
+   const glow=gctx.createRadialGradient(48,48,1,48,48,48);
+   glow.addColorStop(0,'#ffca6bb3');glow.addColorStop(.4,'#ff6b2570');glow.addColorStop(1,'#ff5a0000');
+   gctx.fillStyle=glow;gctx.fillRect(0,0,96,64);
+  }
+  flameGrad=ctx.createLinearGradient(0,-30,0,0);
+  flameGrad.addColorStop(0,'#ff4b1b00');flameGrad.addColorStop(.2,'#ff5e1bcc');flameGrad.addColorStop(.6,'#ffc342');flameGrad.addColorStop(1,'#fff6bc');
+ }
+ actionBurnHold={previous,header,fire,burnCanvas,context:ctx,progressEl:progress,clockEl:document.getElementById('clock'),glowCanvas,flameGrad,particles:[],lastPaint:performance.now(),from:Math.max(0,progress.value),max:progress.max||1,started:performance.now(),duration,reduced,relLeft:0,relY:0,barWidth:0,headerWidth:0,headerHeight:0,onResize:null};
+ actionBurnHold.onResize=()=>{if(actionBurnHold)measureActionBurn(actionBurnHold);};
+ window.addEventListener('resize',actionBurnHold.onResize,{passive:true});
  snapshot=value;clearPhaseTransition();document.querySelectorAll('dialog[open]:not(#tutorial-dialog):not(#rules-dialog)').forEach(dialog=>closeDlg(dialog));
- header.classList.add('gi-clock-burning');header.append(burnCanvas,fire);setAppInert(true);
+ header.classList.add('gi-clock-burning');header.append(burnCanvas,fire);
+ measureActionBurn(actionBurnHold);
+ setAppInert(true);
  finishClientSession(value);paintActionBurn();
  if(actionBurnHold){
   actionBurnHold.started=performance.now();actionBurnHold.lastPaint=actionBurnHold.started;
@@ -105,37 +137,47 @@ function startActionBurn(previous,value){
  return true;
 }
 function paintActionBurn(){
- const hold=actionBurnHold,progress=document.getElementById('phase-progress');if(!hold||!progress){finishActionBurn();return;}
+ const hold=actionBurnHold,progress=hold?.progressEl;if(!hold||!progress?.isConnected){finishActionBurn();return;}
  const elapsed=performance.now()-hold.started,t=Math.min(1,elapsed/hold.duration),burnT=Math.min(1,elapsed/(hold.duration-180)),remaining=hold.from*(1-burnT);
-  progress.value=Math.max(0,remaining);const label=document.getElementById('clock'),text=Math.ceil(remaining)+'s';if(label&&label.textContent!==text)label.textContent=text;
- const bar=progress.getBoundingClientRect(),header=hold.header.getBoundingClientRect();
- hold.fire.style.left=(bar.left-header.left+bar.width*progress.value/progress.max)+'px';hold.fire.style.top=(bar.top-header.top+bar.height/2)+'px';
- hold.fire.classList.toggle('is-spent',burnT>=1);drawActionBurn(hold,bar,header,progress,burnT);
-  if(burnT>=1&&hold.emptiedAt===undefined)hold.emptiedAt=performance.now();
-  if(t>=1&&hold.emptiedAt!==undefined&&performance.now()-hold.emptiedAt>=120)finishActionBurn();else scheduleClock();
+ progress.value=Math.max(0,remaining);const label=hold.clockEl,text=Math.ceil(remaining)+'s';if(label&&label.textContent!==text)label.textContent=text;
+ const ratio=progress.value/hold.max;
+ hold.fire.style.left=(hold.relLeft+hold.barWidth*ratio)+'px';hold.fire.style.top=hold.relY+'px';
+ hold.fire.classList.toggle('is-spent',burnT>=1);drawActionBurn(hold,ratio,burnT);
+ if(burnT>=1&&hold.emptiedAt===undefined)hold.emptiedAt=performance.now();
+ if(t>=1&&hold.emptiedAt!==undefined&&performance.now()-hold.emptiedAt>=120)finishActionBurn();else scheduleClock();
 }
-function drawActionBurn(hold,bar,header,progress,burnT){
- const ctx=hold.context;if(!ctx)return;
- const dpr=Math.min(devicePixelRatio||1,2),canvas=hold.burnCanvas,width=Math.ceil(header.width*dpr),height=Math.ceil(header.height*dpr);
+function drawActionBurn(hold,ratio,burnT){
+ const ctx=hold.context;if(!ctx||!hold.headerWidth||!hold.headerHeight)return;
+ const dpr=Math.min(devicePixelRatio||1,2),canvas=hold.burnCanvas,width=Math.ceil(hold.headerWidth*dpr),height=Math.ceil(hold.headerHeight*dpr);
  if(canvas.width!==width||canvas.height!==height){canvas.width=width;canvas.height=height;}
- ctx.setTransform(dpr,0,0,dpr,0,0);ctx.clearRect(0,0,header.width,header.height);
- const left=bar.left-header.left,y=bar.top-header.top+bar.height/2,tip=left+bar.width*progress.value/progress.max,end=left+bar.width*hold.from/progress.max,burned=Math.max(0,end-tip);
+ ctx.setTransform(dpr,0,0,dpr,0,0);ctx.clearRect(0,0,hold.headerWidth,hold.headerHeight);
+ const left=hold.relLeft,y=hold.relY,tip=left+hold.barWidth*ratio,end=left+hold.barWidth*(hold.from/hold.max),burned=Math.max(0,end-tip);
  // Only the remaining fuel is painted; the consumed section clears to the normal track.
  const fuel=ctx.createLinearGradient(left,0,Math.max(left+1,tip),0);fuel.addColorStop(0,'#e4bb4d');fuel.addColorStop(.82,'#ffad37');fuel.addColorStop(1,'#fff6bb');
  ctx.fillStyle=fuel;ctx.fillRect(left,y-3.5,Math.max(0,tip-left),7);
  const time=performance.now()/1000,dt=Math.min(.05,Math.max(0,time-hold.lastPaint/1000));hold.lastPaint=time*1000;
  if(!hold.reduced&&burnT<1){
-  const glow=ctx.createRadialGradient(tip+12,y-7,1,tip+12,y-7,48);glow.addColorStop(0,'#ffca6bb3');glow.addColorStop(.4,'#ff6b2570');glow.addColorStop(1,'#ff5a0000');ctx.fillStyle=glow;ctx.fillRect(tip-36,y-55,96,64);
-  for(let i=0;i<10;i++){
-   const x=tip+Math.min(burned,7+i*6),fade=1-i/12,h=(12+15*(.5+.5*Math.sin(time*28+i*2.1)))*fade,w=4+fade*3,sway=Math.sin(time*20+i)*5;
-   const flame=ctx.createLinearGradient(x,y-h,x,y+2);flame.addColorStop(0,'#ff4b1b00');flame.addColorStop(.2,'#ff5e1bcc');flame.addColorStop(.6,'#ffc342');flame.addColorStop(1,'#fff6bc');ctx.fillStyle=flame;
-   ctx.beginPath();ctx.moveTo(x-w,y+3);ctx.bezierCurveTo(x-w*1.3,y-h*.4,x+w*.2,y-h*.6,x+sway,y-h);ctx.bezierCurveTo(x+w*.4,y-h*.3,x+w*1.3,y-h*.3,x+w,y+3);ctx.closePath();ctx.fill();
+  if(hold.glowCanvas)ctx.drawImage(hold.glowCanvas,tip-36,y-55);
+  if(hold.flameGrad){
+   ctx.fillStyle=hold.flameGrad;
+   for(let i=0;i<10;i++){
+    const x=tip+Math.min(burned,7+i*6),fade=1-i/12,h=(12+15*(.5+.5*Math.sin(time*28+i*2.1)))*fade,w=4+fade*3,sway=Math.sin(time*20+i)*5;
+    const sy=(h+2)/30;
+    ctx.setTransform(dpr,0,0,dpr*sy,dpr*x,dpr*(y+2));
+    ctx.beginPath();ctx.moveTo(-w,1/sy);ctx.bezierCurveTo(-w*1.3,(-h*.4-2)/sy,w*.2,(-h*.6-2)/sy,sway,-30);ctx.bezierCurveTo(w*.4,(-h*.3-2)/sy,w*1.3,(-h*.3-2)/sy,w,1/sy);ctx.closePath();ctx.fill();
+   }
+   ctx.setTransform(dpr,0,0,dpr,0,0);
   }
   for(let i=0;i<3;i++)hold.particles.push({x:tip+Math.random()*Math.min(26,burned),y:y-3,vx:25+Math.random()*65,vy:-30-Math.random()*90,life:.22+Math.random()*.32,size:1+Math.random()*2,smoke:false});
   hold.particles.push({x:tip+Math.min(15,burned),y:y-14,vx:12,vy:-18,life:.45,size:4,smoke:true});
  }
- hold.particles=hold.particles.filter(p=>(p.life-=dt)>0).slice(-120);
- for(const p of hold.particles){
+ const particles=hold.particles;
+ let keep=0;
+ for(let i=0;i<particles.length;i++){const p=particles[i];if((p.life-=dt)>0)particles[keep++]=p;}
+ particles.length=keep;
+ if(keep>120)particles.splice(0,keep-120);
+ for(let i=0;i<particles.length;i++){
+  const p=particles[i];
   p.x+=p.vx*dt;p.y+=p.vy*dt;
   if(p.smoke){p.size+=dt*12;ctx.fillStyle='rgba(99,86,75,'+Math.min(.24,p.life*.5)+')';ctx.beginPath();ctx.arc(p.x,p.y,p.size,0,Math.PI*2);ctx.fill();}
   else{p.vy+=dt*60;ctx.fillStyle='rgba(255,'+(160+Math.round(p.life*160))+',83,'+Math.min(1,p.life*4)+')';ctx.fillRect(p.x,p.y,p.size,p.size);}
@@ -163,10 +205,12 @@ function acceptSnapshot(value,skipFeedback=true,burnFeedback=true){
  if(document.body.dataset.connectionState==='offline'||document.body.dataset.connectionState==='reconnecting'){document.body.dataset.connectionState='online';}
  synchronizeClock(value);
  if(snapshot?.room.code===value.room.code&&typeof value.room.revision==='number'&&snapshot.room.revision===value.room.revision){
-  if(!value.game)window.GreenTrapSocial?.receive(value,snapshot);
-  snapshot=value;
+  ensureSocialSetup();
+  if(!value.game){window.GreenTrapSocial?.receive(value,snapshot);snapshot=value;}
+  else{snapshot.serverTime=value.serverTime;snapshot.deadline=value.deadline;}
   return;
  }
+ ensureSocialSetup();
  window.GreenTrapSocial?.receive(value,snapshot);
  window.GreenTrapActionFX?.receive(value,snapshot);
  window.GreenTrapTutorial?.receive(value);
@@ -195,21 +239,35 @@ function acceptSnapshot(value,skipFeedback=true,burnFeedback=true){
  if(snapshot?.game?.phase==='GAME_OVER'&&value.game?.phase==='GAME_OVER'&&snapshot.game.gameId===value.game.gameId&&snapshot.game.outcome?.winner===value.game.outcome?.winner&&app.querySelector('.gi-ending-screen')){
   snapshot=value;refreshPlayerLists();finishClientSession(value);return;
  }
- const sameRound=snapshot?.game&&snapshot.room.code===value.room.code&&snapshot.game.gameId===value.game?.gameId&&snapshot.game.round===value.game?.round;
- const scrollSelectors=['.people','#players-panel',...(sameRound?['.gi-center-column','.gi-area-discussion>.card:first-child>.hist','.gi-history .hist']:[])];
- const scrolls=scrollSelectors.flatMap(selector=>{const el=app.querySelector(selector);return el?[{selector,left:el.scrollLeft,top:el.scrollTop,focused:document.activeElement===el}]:[];});
- const choiceOpen=app.querySelector('#statement-choice')?.open,choiceFocus=document.activeElement?.id,drawerFocused=peopleOpen&&app.querySelector('#players-panel')?.contains(document.activeElement);
  const previous=snapshot;
- const motionFrame=window.GreenTrapMotion?.capture(snapshot);
  const newlyExpelled=rememberEliminations(previous,value);
  if(newlyExpelled.length&&value.game.phase==='GAME_OVER'&&app.querySelector('.gi-area-players')&&!document.hidden){
   captureStatementDraft();snapshot=value;clearStatementDraft();clearActionDraft();
+  const motionFrame=window.GreenTrapMotion?.capture(previous);
   window.GreenTrapMotion?.commit(value,motionFrame);
   clearPhaseTransition();document.querySelectorAll('dialog[open]:not(#tutorial-dialog):not(#rules-dialog)').forEach(dialog=>closeDlg(dialog));
   eliminationHold={previous};setAppInert(true);refreshPlayerLists();
   const label=app.querySelector('.gi-phase-header .phase');if(label)label.textContent='Công bố · Trục xuất';
   playEliminationEffects();finishClientSession(value);return;
  }
+ const inPlaceKind=!newlyExpelled.length?(canUpdateLobbyInPlace(previous,value)?'lobby':canUpdateGameInPlace(previous,value)?'game':null):null;
+ const motionFrame=window.GreenTrapMotion?.capture(previous,Boolean(inPlaceKind));
+ if(inPlaceKind){
+  snapshot=value;
+  if(inPlaceKind==='lobby')applyLobbyUpdateInPlace(previous,value);
+  else applyGameUpdateInPlace(previous,value);
+  applyKickEffects();applyEliminationEffects();
+  window.GreenTrapMotion?.commit(value,motionFrame);
+  showPhaseTransition(previous,value);
+  window.GreenTrapActionFX?.rendered(value);
+  playEliminationEffects();
+  finishClientSession(value);
+  return;
+ }
+ const sameRound=snapshot?.game&&snapshot.room.code===value.room.code&&snapshot.game.gameId===value.game?.gameId&&snapshot.game.round===value.game?.round;
+ const scrollSelectors=['.people','#players-panel',...(sameRound?['.gi-center-column','.gi-area-discussion>.card:first-child>.hist','.gi-history .hist']:[])];
+ const scrolls=scrollSelectors.flatMap(selector=>{const el=app.querySelector(selector);return el?[{selector,left:el.scrollLeft,top:el.scrollTop,focused:document.activeElement===el}]:[];});
+ const choiceOpen=app.querySelector('#statement-choice')?.open,choiceFocus=document.activeElement?.id,drawerFocused=peopleOpen&&app.querySelector('#players-panel')?.contains(document.activeElement);
   const kickFocus=document.activeElement?.closest('.kick-confirmation')?document.activeElement.id:null;
   const historyOpen=app.querySelector('.gi-history')?.open;
   const focusedNode=app.contains(document.activeElement)?document.activeElement:null;
@@ -277,14 +335,22 @@ function persistStatementDraft(){
  const field=app.querySelector('#statement-text');if(!field)return;
  const player=snapshot.game.myPlayer;
  const draft={key:statementDraftKey(snapshot.game,player),text:field.value,stance:document.getElementById('stance')?.value||'UNSURE',selectionStart:field.selectionStart,selectionEnd:field.selectionEnd,focused:document.activeElement===field};
- statementDraft=draft;if(compat.storage)safeStorage.set(draftStorageKey,JSON.stringify(draft));else{try{sessionStorage.setItem(draftStorageKey,JSON.stringify(draft));}catch{}}
+ statementDraft=draft;
+ const encoded=JSON.stringify(draft);
+ if(encoded===lastStatementDraftJson)return;
+ lastStatementDraftJson=encoded;
+ if(compat.storage)safeStorage.set(draftStorageKey,encoded);else{try{sessionStorage.setItem(draftStorageKey,encoded);}catch{}}
 }
 function persistActionDraft(){
  if(!snapshot?.game||snapshot.game.phase!=='BLIND_ACTION'||!app.querySelector('#action-form'))return;
  const draft={key:statementDraftKey(snapshot.game,snapshot.game.myPlayer),invest:Boolean(document.getElementById('invest')?.checked),bank:document.getElementById('bank')?.value||'NONE',target:document.getElementById('target')?.value||'',amount:document.getElementById('amount')?.value||'1'};
- actionDraft=draft;safeStorage.set(actionDraftStorageKey,JSON.stringify(draft));
+ actionDraft=draft;
+ const encoded=JSON.stringify(draft);
+ if(encoded===lastActionDraftJson)return;
+ lastActionDraftJson=encoded;
+ safeStorage.set(actionDraftStorageKey,encoded);
 }
-function clearActionDraft(){actionDraft=null;safeStorage.remove(actionDraftStorageKey);}
+function clearActionDraft(){actionDraft=null;lastActionDraftJson=null;safeStorage.remove(actionDraftStorageKey);}
 function captureStatementDraft(){
  persistStatementDraft();
  persistActionDraft();
@@ -317,7 +383,7 @@ function restoreStatementDraft(game,player){
  statementDraft=draft;
  if(draft.focused){focusEl(field,{preventScroll:true});try{field.setSelectionRange(draft.selectionStart??field.value.length,draft.selectionEnd??field.value.length);}catch{}}
 }
-function clearStatementDraft(){statementDraft=null;safeStorage.remove(draftStorageKey);}
+function clearStatementDraft(){statementDraft=null;lastStatementDraftJson=null;safeStorage.remove(draftStorageKey);}
 function persistEntryDraft(){
  const c=document.getElementById('create-name'),jc=document.getElementById('join-code'),jn=document.getElementById('join-name');
  if(!c&&!jc&&!jn)return;
@@ -340,7 +406,7 @@ function recoverSession(error){
  clearKickState();
  clearEliminationState(false);
  const expiredRoom=error.code==='ROOM_NOT_FOUND',kicked=error.code==='KICKED';
- peopleOpen=false;document.body.classList.remove('gi-drawer-open','gi-gameplay','gi-ending');
+ peopleOpen=false;document.body.classList.remove('gi-drawer-open','gi-gameplay','gi-ending','gi-view-entry','gi-view-lobby');
  aborter?.abort();session=null;snapshot=null;save();clearStatementDraft();clearActionDraft();clearPendingSync();
  window.GreenTrapTutorial?.receive(null);
  window.GreenTrapActionFX?.clear();
@@ -457,6 +523,7 @@ function onSession(s) {
   history.replaceState(history.state,'',url);
  }
  clearEntryDraft();
+ compat.activateDeferredStyles?.(true);
  session=s;stateValidator=null;save();app.innerHTML='';streamFailures=0;
  try{
   const result=JSON.parse(safeStorage.get('green-impact-finished-game')||'null');
@@ -560,7 +627,7 @@ function rememberKick(player,roomCode,transient,index=0){
  effect.timer=setTimeout(()=>{kickEffects.delete(key);if(snapshot?.room.code===roomCode)refreshPlayerLists();},2400);kickEffects.set(key,effect);
 }
 function applyKickEffects(){
- if(!snapshot)return;
+ if(!snapshot||!kickEffects.size)return;
  for(const row of app.querySelectorAll('.person[data-player-id]')){
   const effect=kickEffects.get(snapshot.room.code+':'+row.dataset.playerId);
   if(effect)row.style.setProperty('--kick-elapsed',-(performance.now()-effect.started)+'ms');
@@ -597,7 +664,7 @@ function rememberEliminations(previous,current){
 }
 function eliminationFor(s,player){return !player.removed&&s.game?eliminationEffects.get(eliminationKey(s,player.id)):null;}
 function applyEliminationEffects(){
- if(!snapshot?.game)return;
+ if(!snapshot?.game||!eliminationEffects.size)return;
  for(const row of app.querySelectorAll('.gi-area-players .person[data-player-id]')){
   const effect=eliminationEffects.get(eliminationKey(snapshot,row.dataset.playerId));if(!effect)continue;
   row.dataset.eliminationState=effect.started===null?'pending':'running';
@@ -665,13 +732,15 @@ function lobbyExpeditionArt(){return `<div class="lobby-expedition" aria-hidden=
 </svg></div>`;}
 
 function timer(s){if(!s.deadline)return '';const remain=remainingSeconds();return `<span class="countdown" id="clock">${remain}s</span>`;}
-window.GreenTrapSocial?.setup({getState:()=>snapshot,getPlayerId:()=>session?.playerId,send:data=>api('/api/action',data,true),notify:message=>showToast(message)});
+let socialConfigured=false;
+function ensureSocialSetup(){if(socialConfigured||!window.GreenTrapSocial)return;socialConfigured=true;window.GreenTrapSocial.setup({getState:()=>snapshot,getPlayerId:()=>session?.playerId,send:data=>api('/api/action',data,true),notify:message=>showToast(message)});}
+ensureSocialSetup();
 function statementMarkup(statement,members){
  const name=members.get(statement.playerId)?.name||'Người chơi';
  const stance={SUPPORT:'Ủng hộ',OPPOSE:'Phản đối',UNSURE:'Chưa chắc chắn'};
  return '<div class="gi-statement" data-player-id="'+escapeHTML(statement.playerId)+'"><span class="gi-chat-avatar" aria-hidden="true">'+escapeHTML(name.charAt(0).toUpperCase())+'</span><div class="gi-chat-bubble"><b>'+escapeHTML(name)+'</b><span class="pill">'+escapeHTML(stance[statement.stance]||'Ý kiến')+'</span><p>'+escapeHTML(statement.text)+'</p></div></div>';
 }
-function updateGameInPlace(previous,current){
+function canUpdateGameInPlace(previous,current){
  const before=previous?.game,next=current.game;
  if(!before||!next||next.phase==='GAME_OVER'||previous.room.code!==current.room.code||!app.querySelector('.gi-game-grid'))return false;
  // These fields determine the board, form and available targets. A change to any
@@ -689,6 +758,10 @@ function updateGameInPlace(previous,current){
  if(before.gameId!==next.gameId||before.round!==next.round||before.phase!==next.phase||before.roundLimit!==next.roundLimit||!sameProject(before.project,next.project)||(before.history?.length||0)!==(next.history?.length||0)||!samePlayers(before.players,next.players)||!sameOwn(before.myPlayer,next.myPlayer))return false;
  const prevSelf=before.players.find(p=>p.id===before.myPlayer.id),nextSelf=next.players.find(p=>p.id===next.myPlayer.id);
  if(Boolean(prevSelf?.hasStatement)!==Boolean(nextSelf?.hasStatement)||Boolean(prevSelf?.hasLockedAction)!==Boolean(nextSelf?.hasLockedAction))return false;
+ return true;
+}
+function applyGameUpdateInPlace(previous,current){
+ const before=previous.game,next=current.game;
  const members=new Map(current.room.players.map(player=>[player.id,player]));
  const peers=new Map(next.players.map(player=>[player.id,player]));
  for(const row of app.querySelectorAll('.gi-area-players .person[data-player-id]')){
@@ -715,14 +788,21 @@ function updateGameInPlace(previous,current){
    rows.delete(statement.playerId);
   }
   for(const row of rows.values())row.remove();
+  if((before.currentStatements.length===0)!==(next.currentStatements.length===0)){
+   app.querySelector('.gi-area-discussion')?.classList.toggle('gi-hist-empty',next.currentStatements.length===0);
+  }
  }
  const bs=before.discussionSkip,ns=next.discussionSkip;
  if((!bs&&ns)||(bs&&!ns)||(bs&&ns&&(bs.voted!==ns.voted||bs.count!==ns.count||bs.required!==ns.required||bs.complete!==ns.complete))){
-  const skip=app.querySelector('#skip-discussion');if(skip)skip.outerHTML=discussionSkipButton(next);
+  const skip=app.querySelector('#skip-discussion');
+  if(skip){
+   const wasFocused=document.activeElement===skip;
+   skip.outerHTML=discussionSkipButton(next);
+   if(wasFocused){const freshSkip=document.getElementById('skip-discussion');if(freshSkip&&!freshSkip.disabled)focusEl(freshSkip,{preventScroll:true});}
+  }
  }
- return true;
 }
-function updateLobbyInPlace(previous,current){
+function canUpdateLobbyInPlace(previous,current){
  const old=previous?.room,room=current.room,list=app.querySelector('.lobby-members .people');
  if(!list||previous?.game||current.game||old?.code!==room.code||old.hostId!==room.hostId||
   old.maxPlayers!==room.maxPlayers||old.players.length!==room.players.length)return false;
@@ -730,11 +810,15 @@ function updateLobbyInPlace(previous,current){
   const before=old.players[i];
   return player.id!==before.id||player.name!==before.name||player.removed!==before.removed;
  }))return false;
+ return true;
+}
+function applyLobbyUpdateInPlace(previous,current){
+ const old=previous.room,room=current.room,list=app.querySelector('.lobby-members .people');
  const changes=new Map(room.players.flatMap((player,i)=>{
   const before=old.players[i];
   return player.avatarId!==before.avatarId||player.online!==before.online?[[player.id,{player,before}]]:[];
  }));
- if(!changes.size)return true;
+ if(!changes.size)return;
  for(const row of list.children){
   const change=changes.get(row.dataset.playerId);
   if(!change||row.classList.contains('kick-tombstone'))continue;
@@ -742,15 +826,17 @@ function updateLobbyInPlace(previous,current){
   if(player.online!==before.online)row.querySelector(':scope>.pill').textContent=player.online?'● Online':'○ Offline';
   if(player.avatarId!==before.avatarId)row.querySelector('.avatar-artwork').outerHTML=playerAvatar(player);
  }
- return true;
+}
+function syncLobbyLayoutClasses(){
+ const lm=app.querySelector('.lobby-members');
+ if(lm){const pc=lm.querySelectorAll('.person').length;lm.classList.toggle('gi-lobby-two',pc>=2);lm.classList.toggle('gi-lobby-many',pc>=3);}
 }
 function syncLayoutClasses(){
  const entry=Boolean(document.getElementById('form-create'));
  const lobby=Boolean(app.querySelector('.lobby'));
  document.body.classList.toggle('gi-view-entry',entry);
  document.body.classList.toggle('gi-view-lobby',lobby);
- const lm=app.querySelector('.lobby-members');
- if(lm){const pc=lm.querySelectorAll('.person').length;lm.classList.toggle('gi-lobby-two',pc>=2);lm.classList.toggle('gi-lobby-many',pc>=3);}
+ syncLobbyLayoutClasses();
  const hasForm=Boolean(app.querySelector('#statement,#action-form'));
  const ap=app.querySelector('.gi-action-panel');if(ap)ap.classList.toggle('gi-has-form',hasForm);
  const aa=app.querySelector('.gi-area-actions');if(aa)aa.classList.toggle('gi-has-form',hasForm);
@@ -759,10 +845,13 @@ function syncLayoutClasses(){
  if(disc){const h=disc.querySelector('.card:first-child>.hist');disc.classList.toggle('gi-hist-empty',Boolean(h&&!h.children.length));}
 }
 function render(previous){if(!snapshot||!session)return;const s=snapshot;const me=s.game?.myPlayer;const host=s.room.hostId===(me?.id||session.playerId);
- if(updateLobbyInPlace(previous,s)||updateGameInPlace(previous,s)){syncLayoutClasses();return;}
+ if(canUpdateLobbyInPlace(previous,s)){applyLobbyUpdateInPlace(previous,s);return;}
+ if(canUpdateGameInPlace(previous,s)){applyGameUpdateInPlace(previous,s);return;}
+ document.body.classList.toggle('gi-view-entry',false);
+ document.body.classList.toggle('gi-view-lobby',!s.game);
  document.body.classList.toggle('gi-gameplay',Boolean(s.game)&&s.game.phase!=='GAME_OVER');
  document.body.classList.toggle('gi-ending',s.game?.phase==='GAME_OVER');
- if(!s.game){clearStatementDraft();clearActionDraft();app.innerHTML=`<section class="grid lobby"><div class="column"><div class="card lobby-invite"><span class="eyebrow">Phòng chờ<svg class="lobby-title-stroke" viewBox="0 0 188 16" aria-hidden="true"><path d="M2 9C45 3 99 2 185 7M16 14C61 8 114 9 164 11"/></svg></span><h1>Phòng ${escapeHTML(s.room.code)}</h1><p>Mời bạn bè vào phòng trước khi bắt đầu ván.</p><div class="code mono">${escapeHTML(s.room.code)}</div><div class="actions"><button id="copy" class="primary">Sao chép link mời</button>${host?`<button id="start">Bắt đầu ván</button>`:'<span class="note">Đợi chủ phòng bắt đầu…</span>'}</div></div><div class="card lobby-members"><h2>Người chơi (${s.room.players.length}${s.room.maxPlayers?' / '+s.room.maxPlayers:''})</h2><div class="people" tabindex="0" role="region" aria-label="Danh sách thành viên">${playerList(s)}</div>${lobbyExpeditionArt()}</div></div><div class="column"><div class="card lobby-rules"><h2>Cách chơi</h2><p>Mỗi người nhận một vai trò bí mật và 2 xu khi bắt đầu. Thảo luận tối đa 10 dự án, rồi chọn đầu tư 1 xu hoặc giữ lại. Bạn cũng có thể kiểm chứng vai trò (3 xu) hoặc góp xu trục xuất người chơi (cần tổng cộng 5 xu).</p><button type="button" id="rules-open" class="rules-open" data-open-rules aria-haspopup="dialog" aria-controls="rules-dialog"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M12 6c-3-2-6-2-9-1v15c3-1 6-1 9 1 3-2 6-2 9-1V5c-3-1-6-1-9 1Zm0 0v15"/></svg><span>Xem toàn bộ luật chơi</span></button><button id="leave" >Rời phòng</button></div></div></section>`;return;}
+ if(!s.game){clearStatementDraft();clearActionDraft();app.innerHTML=`<section class="grid lobby"><div class="column"><div class="card lobby-invite"><span class="eyebrow">Phòng chờ<svg class="lobby-title-stroke" viewBox="0 0 188 16" aria-hidden="true"><path d="M2 9C45 3 99 2 185 7M16 14C61 8 114 9 164 11"/></svg></span><h1>Phòng ${escapeHTML(s.room.code)}</h1><p>Mời bạn bè vào phòng trước khi bắt đầu ván.</p><div class="code mono">${escapeHTML(s.room.code)}</div><div class="actions"><button id="copy" class="primary">Sao chép link mời</button>${host?`<button id="start">Bắt đầu ván</button>`:'<span class="note">Đợi chủ phòng bắt đầu…</span>'}</div></div><div class="card lobby-members"><h2>Người chơi (${s.room.players.length}${s.room.maxPlayers?' / '+s.room.maxPlayers:''})</h2><div class="people" tabindex="0" role="region" aria-label="Danh sách thành viên">${playerList(s)}</div>${lobbyExpeditionArt()}</div></div><div class="column"><div class="card lobby-rules"><h2>Cách chơi</h2><p>Mỗi người nhận một vai trò bí mật và 2 xu khi bắt đầu. Thảo luận tối đa 10 dự án, rồi chọn đầu tư 1 xu hoặc giữ lại. Bạn cũng có thể kiểm chứng vai trò (3 xu) hoặc góp xu trục xuất người chơi (cần tổng cộng 5 xu).</p><button type="button" id="rules-open" class="rules-open" data-open-rules aria-haspopup="dialog" aria-controls="rules-dialog"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M12 6c-3-2-6-2-9-1v15c3-1 6-1 9 1 3-2 6-2 9-1V5c-3-1-6-1-9 1Zm0 0v15"/></svg><span>Xem toàn bộ luật chơi</span></button><button id="leave" >Rời phòng</button></div></div></section>`;syncLobbyLayoutClasses();return;}
  const g=s.game;const latest=lastItem(g.history);let content='';
  if(g.phase==='GAME_OVER'&&window.GreenTrapEnding){
   peopleOpen=false;document.body.classList.remove('gi-drawer-open');clearStatementDraft();clearActionDraft();
@@ -994,12 +1083,17 @@ app.addEventListener('keyup',hideRoleText);document.addEventListener('visibility
 window.addEventListener('resize',hideRoleText);
 const inviteCode=new URLSearchParams(location.search).get('room')?.toUpperCase();
 const invitedRoom=inviteCode&&/^[A-Z2-9]{6}$/.test(inviteCode)?inviteCode:null;
+const onSecondaryReady=compat.whenSecondaryReady||(fn=>fn());
+onSecondaryReady(()=>{ensureSocialSetup();if(snapshot)window.GreenTrapSocial?.receive(snapshot,null);});
 const saved=safeStorage.get(storeKey);
 if(saved){
  try{
   const previous=JSON.parse(saved);
-  if(previous&&(!invitedRoom||previous.roomCode===invitedRoom))onSession(previous);
- }catch{session=null;save();}
+  if(previous&&(!invitedRoom||previous.roomCode===invitedRoom))onSecondaryReady(()=>{if(!session)onSession(previous);});
+  else{restoreEntryDraft();if(invitedRoom)document.getElementById('join-code').value=invitedRoom;onSecondaryReady(()=>{if(!session)window.GreenTrapMotion?.home();});}
+ }catch{session=null;save();restoreEntryDraft();if(invitedRoom)document.getElementById('join-code').value=invitedRoom;onSecondaryReady(()=>{if(!session)window.GreenTrapMotion?.home();});}
+}else{
+ if(invitedRoom)document.getElementById('join-code').value=invitedRoom;
+ restoreEntryDraft();
+ onSecondaryReady(()=>{if(!session)window.GreenTrapMotion?.home();});
 }
-if(!session&&invitedRoom)document.getElementById('join-code').value=invitedRoom;
-if(!session){restoreEntryDraft();syncLayoutClasses();window.GreenTrapMotion?.home();}

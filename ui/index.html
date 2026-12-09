@@ -7,25 +7,13 @@
 <meta name="description" content="Green Trap Detective, web game suy luận xã hội về môi trường. Tạo phòng và chơi cùng bạn bè trên trình duyệt.">
 <title>Green Trap Detective: Chơi cùng bạn bè</title>
 <link rel="icon" type="image/png" sizes="32x32" href="/brand/favicon-32.png">
-<script defer src="/brand-ui.js"></script>
-<link rel="stylesheet" href="/style.css">
+<link id="gi-main-css" rel="stylesheet" href="/style.css" fetchpriority="high">
 <link rel="stylesheet" href="/motion.css">
-<script defer src="/card-webp-manifest.js"></script>
-<link rel="stylesheet" href="/ending.css">
 <link rel="stylesheet" href="/tutorial.css">
-<script defer src="/tutorial-ui.js"></script>
-<link rel="stylesheet" href="/rules.css">
-<script defer src="/rules-ui.js"></script>
-<link rel="stylesheet" href="/action-fx.css">
-<script defer src="/action-fx.js"></script>
-<script defer src="/ending-ui.js"></script>
-<script defer src="/motion.js"></script>
-<link rel="stylesheet" href="/lobby-social.css">
-<script defer src="/lobby-social.js"></script>
-<script defer src="/app.js"></script>
-<script defer src="/card-ui.js"></script>
+<script defer src="/brand-ui.js"></script>
+<noscript><link rel="stylesheet" href="/ending.css"><link rel="stylesheet" href="/rules.css"><link rel="stylesheet" href="/action-fx.css"><link rel="stylesheet" href="/lobby-social.css"></noscript>
 </head>
-<body>
+<body class="gi-view-entry">
 <div class="entry-scenery" aria-hidden="true">
   <svg class="entry-landscape" viewBox="0 0 1600 440" preserveAspectRatio="none" focusable="false">
     <g data-landscape-parallax>
@@ -41,7 +29,7 @@
   </svg>
 </div>
 <header class="top">
-  <div class="brand"><picture class="gi-brand-picture"><source type="image/webp" srcset="/brand/green-trap-detective.webp"><img class="brand-logo" src="/brand/green-trap-detective.png" alt="" width="799" height="1030" decoding="async"></picture><div><b class="wordmark">Green Trap Detective</b><small>Trò chơi suy luận môi trường</small></div></div>
+  <div class="brand"><picture class="gi-brand-picture"><source type="image/webp" srcset="/brand/green-trap-detective.webp"><img class="brand-logo" src="/brand/green-trap-detective.png" alt="" width="799" height="1030" decoding="async" fetchpriority="low"></picture><div><b class="wordmark">Green Trap Detective</b><small>Trò chơi suy luận môi trường</small></div></div>
   <span id="connection" hidden></span>
   <span id="ending-nav-label" class="ending-edition ending-nav-label" hidden></span>
   <button type="button" id="tutorial-open" class="tutorial-open" aria-label="Xem video hướng dẫn" aria-haspopup="dialog" aria-controls="tutorial-dialog" title="Xem video hướng dẫn">
@@ -55,8 +43,8 @@
       <div class="entry-heading"><h1>Một dự án xanh.<br>Nhiều bí mật.</h1><svg class="heading-mark" viewBox="0 0 188 16" aria-hidden="true" focusable="false"><path d="M2 9C45 3 99 2 185 7M16 14C61 8 114 9 164 11"/></svg></div>
       <p>Bạn sẽ tin ai? Cùng bạn bè phân tích dự án, tranh luận và ra quyết định, trong khi mỗi người đều có vai trò riêng.</p>
       <figure class="welcome-art" aria-label="Thẻ dự án Green Trap Detective">
-        <a class="welcome-card welcome-card-left" href="/cards-hd/PROJ_11.png" data-card-preview aria-label="Mở ảnh thẻ Rừng Ngập Mặn Ven Biển"><picture data-card-image data-fallback="/cards/PROJ_11.png"><source type="image/webp" srcset="/cards-hd-webp/PROJ_11.webp"><img src="/cards/PROJ_11.png" alt="Rừng Ngập Mặn Ven Biển" width="376" height="532" loading="lazy" decoding="async" fetchpriority="low"></picture></a>
-        <a class="welcome-card welcome-card-right" href="/cards-hd/PROJ_25.png" data-card-preview aria-label="Mở ảnh thẻ Băng Chuyền Phân Loại Rác"><picture data-card-image data-fallback="/cards/PROJ_25.png"><source type="image/webp" srcset="/cards-hd-webp/PROJ_25.webp"><img src="/cards/PROJ_25.png" alt="Băng Chuyền Phân Loại Rác" width="376" height="532" loading="lazy" decoding="async" fetchpriority="low"></picture></a>
+        <a class="welcome-card welcome-card-left" href="/cards-hd/PROJ_11.png" data-card-preview aria-label="Mở ảnh thẻ Rừng Ngập Mặn Ven Biển"><picture data-card-image data-fallback="/cards/PROJ_11.png" data-side-webp="/cards-hd-webp/PROJ_11.webp"><img alt="Rừng Ngập Mặn Ven Biển" width="376" height="532" loading="lazy" decoding="async" fetchpriority="low"></picture><noscript><img src="/cards/PROJ_11.png" alt="Rừng Ngập Mặn Ven Biển" width="376" height="532" loading="lazy" decoding="async" fetchpriority="low"></noscript></a>
+        <a class="welcome-card welcome-card-right" href="/cards-hd/PROJ_25.png" data-card-preview aria-label="Mở ảnh thẻ Băng Chuyền Phân Loại Rác"><picture data-card-image data-fallback="/cards/PROJ_25.png" data-side-webp="/cards-hd-webp/PROJ_25.webp"><img alt="Băng Chuyền Phân Loại Rác" width="376" height="532" loading="lazy" decoding="async" fetchpriority="low"></picture><noscript><img src="/cards/PROJ_25.png" alt="Băng Chuyền Phân Loại Rác" width="376" height="532" loading="lazy" decoding="async" fetchpriority="low"></noscript></a>
         <a class="welcome-card welcome-card-front" href="/cards-hd/PROJ_01.png" data-card-preview aria-label="Mở ảnh thẻ Lá Phổi Xanh"><picture data-card-image data-fallback="/cards/PROJ_01.png"><source type="image/webp" srcset="/cards-hd-webp/PROJ_01.webp"><source type="image/png" srcset="/cards-hd/PROJ_01.png"><img src="/cards-hd/PROJ_01.png" alt="Lá Phổi Xanh" width="1414" height="2000" loading="eager" decoding="async" fetchpriority="high"></picture></a>
       </figure>
     </div>
@@ -158,5 +146,6 @@
   <p id="tutorial-error" class="tutorial-error" role="status" hidden>Không tải được video. <button type="button" id="tutorial-retry">Thử lại</button></p>
 </dialog>
 <div id="toast" role="status" aria-live="polite"></div>
+<script defer src="/app.js" fetchpriority="low"></script>
 </body>
 </html>
