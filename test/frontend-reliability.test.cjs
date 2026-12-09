@@ -218,8 +218,8 @@ test('reconnect preserves drafts/selections, handles removed targets, and distin
     }, kickTarget.id);
     assert.equal(await page.locator('#invest').isChecked(), true);
     assert.equal(await page.locator('#bank').inputValue(), 'EXPEL');
-    const fallbackTarget = await page.locator('#target').inputValue();
-    assert.ok(fallbackTarget && fallbackTarget !== kickTarget.id);
+    assert.equal(await page.locator('#target').inputValue(), '');
+    assert.equal(await page.locator('#lock-action').isDisabled(), true);
     assert.equal(await page.locator('#amount').inputValue(), '2');
 
     assert.deepEqual(errors, []);

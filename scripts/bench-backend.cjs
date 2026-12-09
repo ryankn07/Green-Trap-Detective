@@ -247,6 +247,9 @@ async function setupPglite() {
 async function runHttpScenario(name, { roomsCount, playersPerRoom, roundsToPlay, concurrency, heartbeatPolls, useGzip = false, useConditional = false }) {
   const { db, migrations, capabilities } = await setupPglite();
   const metrics = {
+    completedMatches: 0,
+    completedRounds: 0,
+    releasedCompletedRooms: 0,
     rpcCalls: {},
     dbIngressBytes: 0,
     dbEgressBytes: 0,
@@ -427,12 +430,23 @@ async function runHttpScenario(name, { roomsCount, playersPerRoom, roundsToPlay,
       }
     }
 
-    const sampleFinal = await req('state', '/api/state?room=' + rooms[0].code, rooms[0].host);
-    if (sampleFinal.value?.game?.phase === 'GAME_OVER') {
-      await pool(allSessions, concurrency, async s => {
+    const completed = new Set();
+    await pool(rooms, Math.min(concurrency, rooms.length), async room => {
+      const finalState = await req('state', '/api/state?room=' + room.code, room.host);
+      const game = finalState.value?.game;
+      if (game?.phase === 'GAME_OVER') {
+        completed.add(room.code);
+        metrics.completedMatches++;
+        metrics.completedRounds += game.history.length;
+      }
+    });
+    if (completed.size) {
+      await pool(allSessions.filter(session => completed.has(session.roomCode)), concurrency, async s => {
         const r = await req('finish_leave', '/api/action', s, { type: 'finish_leave' });
         assert.equal(r.status, 200, JSON.stringify(r.value));
       });
+      const { rows } = await db.query('select code from green_trap_trial.rooms where code=any($1::text[])', [[...completed]]);
+      metrics.releasedCompletedRooms = completed.size - rows.length;
     }
   } finally {
     lag.disable();

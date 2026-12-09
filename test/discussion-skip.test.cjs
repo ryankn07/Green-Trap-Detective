@@ -105,6 +105,7 @@ test('shared skip badges burn the timer for two seconds before the chapter on de
    }
    const [host,guest,last]=pages;assert.equal(await host.locator('.gi-skip-count').count(),0);
    await host.locator('#skip-discussion').click();await guest.waitForFunction(()=>document.querySelector('.gi-skip-count')?.textContent==='1/3');
+   await host.waitForFunction(()=>document.querySelector('#skip-discussion')?.disabled);
    assert.equal(await host.locator('#skip-discussion').isDisabled(),true);assert.equal(await guest.locator('#skip-discussion').isEnabled(),true);
    await host.locator('#statement-text').fill('Bản nháp vẫn được giữ.');
    await guest.locator('#skip-discussion').click();await host.waitForFunction(()=>document.querySelector('.gi-skip-count')?.textContent==='2/3');

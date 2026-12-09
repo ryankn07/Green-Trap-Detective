@@ -2,7 +2,7 @@
 const { HttpError } = require('./http-guards.cjs');
 
 const MISSING_RPC_TTL_MS = 60000;
-const OPTIONAL_RPCS = new Set(['read_limited', 'read_if_changed', 'touch_presence']);
+const OPTIONAL_RPCS = new Set(['read_limited', 'read_if_changed', 'touch_presence', 'result']);
 
 // Preview-only RPCs never claim or write the existing production singleton.
 class SupabaseRoomStore {
@@ -79,6 +79,19 @@ class SupabaseRoomStore {
 
   read(code, scope, requestId) {
     return this.call('read', { room_code: code, scope_hash: scope || null, request_id: requestId || null });
+  }
+
+  async readResult(code, tokenHash, source) {
+    if (this.isMissing('result')) return null;
+    try {
+      const response = await this.call('result', { room_code: code, token_hash: tokenHash, source_hash: source });
+      if (response.allowed === false) throw new HttpError('RATE_LIMITED', 'Quá nhiều yêu cầu. Hãy thử lại sau.', 429);
+      if (response.allowed !== true) throw Error('Invalid result response');
+      return response.result;
+    } catch (error) {
+      if (error.missingRpc) return null;
+      throw error;
+    }
   }
 
   async readLimited({ code, scope, requestId, source, sourceOperation, sessionOperation = null }) {

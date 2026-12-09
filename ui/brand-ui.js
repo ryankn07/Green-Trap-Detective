@@ -50,8 +50,10 @@
     },
     set:function(key,value){
       var str=String(value);
+      try{
+        if(root.sessionStorage){root.sessionStorage.setItem(key,str);memoryStore.delete(key);return;}
+      }catch(_){}
       memoryStore.set(key,str);
-      try{if(root.sessionStorage)root.sessionStorage.setItem(key,str);}catch(_){}
     },
     remove:function(key){
       memoryStore.delete(key);

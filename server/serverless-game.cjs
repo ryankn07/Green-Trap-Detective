@@ -49,6 +49,7 @@ function reply(res, status, value, req = null, extraHeaders = null) {
     'Content-Type': 'application/json; charset=utf-8',
     'Cache-Control': 'no-store',
     'X-Content-Type-Options': 'nosniff',
+    'Vary': 'Accept-Encoding',
     ...(extraHeaders || {})
   };
   if (status === 304) {
@@ -62,7 +63,6 @@ function reply(res, status, value, req = null, extraHeaders = null) {
   if (req && raw.length >= 1024 && acceptsGzip(req)) {
     body = zlib.gzipSync(raw, { level: zlib.constants.Z_BEST_SPEED });
     headers['Content-Encoding'] = 'gzip';
-    headers.Vary = 'Accept-Encoding';
   }
   headers['Content-Length'] = String(body.length);
   res.writeHead(status, headers);
@@ -88,21 +88,17 @@ function address(req) {
 }
 
 async function bodyOf(req) {
-  if (req.body === undefined) {
-    const parsed = await readBody(req);
-    return { body: parsed, rawBody: JSON.stringify(parsed) };
-  }
+  if (req.body === undefined) return readBody(req);
   if (!/^application\/json(?:\s*;|$)/i.test(req.headers['content-type'] || '')) {
     throw new HttpError('BAD_CONTENT_TYPE', 'Yêu cầu phải dùng JSON.', 415);
   }
   if (!req.body || typeof req.body !== 'object' || Array.isArray(req.body)) {
     throw new HttpError('BAD_JSON', 'Nội dung JSON không hợp lệ.');
   }
-  const rawBody = JSON.stringify(req.body);
-  if (Buffer.byteLength(rawBody) > BODY_BYTES) {
+  if (Buffer.byteLength(JSON.stringify(req.body)) > BODY_BYTES) {
     throw new HttpError('TOO_LARGE', 'Nội dung gửi quá lớn.', 413);
   }
-  return { body: req.body, rawBody };
+  return req.body;
 }
 
 function hydrate(record, now) {
@@ -184,35 +180,42 @@ function createServerlessHandler({ store: staticStore, getStore } = {}) {
         await store.read(null, null, null);
         return reply(res, 200, { status: 'ok', backend: 'vercel-supabase-trial' }, req);
       }
-      if (!['/api/create', '/api/join', '/api/state', '/api/action'].includes(path)) {
+      if (!['/api/create', '/api/join', '/api/state', '/api/action', '/api/result'].includes(path)) {
         return reply(res, 404, { error: 'NOT_FOUND' });
       }
-      const writing = path !== '/api/state';
+      const recovering = path === '/api/result';
+      const writing = path !== '/api/state' && !recovering;
       if (req.method !== (writing ? 'POST' : 'GET')) {
         return reply(res, 405, { error: 'METHOD_NOT_ALLOWED' });
       }
       if (writing) checkOrigin(req);
-      const { body, rawBody } = writing ? await bodyOf(req) : { body: {}, rawBody: '{}' };
+      const body = writing ? await bodyOf(req) : {};
       if (writing && !uuid.test(body.requestId || '')) {
         throw new HttpError('REQUEST_ID_REQUIRED', 'Yêu cầu thiếu mã chống gửi lặp.');
       }
       const source = hash(address(req));
       const token = req.headers.authorization?.match(/^Bearer ([a-f0-9]{64})$/)?.[1];
-      const authenticated = path === '/api/state' || path === '/api/action';
+      const authenticated = path === '/api/state' || path === '/api/action' || recovering;
       if (authenticated && !token) throw new HttpError('UNAUTHORIZED', 'Thiếu hoặc sai phiên chơi.', 401);
       const scope = hash(authenticated ? token : source + ':' + path);
       const scopeTag = scope.slice(0, 12);
       const requestHash = writing ? hash(JSON.stringify({ path, body })) : null;
       let code = path === '/api/create' ? null : String(body.roomCode || url.searchParams.get('room') || req.headers['x-room-code'] || '').toUpperCase();
       if (code !== null && !/^[A-Z2-9]{6}$/.test(code)) throw new HttpError('ROOM_NOT_FOUND', 'Không tìm thấy phòng.', 404);
+      if (recovering) {
+        const result = await store.readResult?.(code, scope, source);
+        if (!result) throw new HttpError('RESULT_UNAVAILABLE', 'Không tìm thấy kết quả còn hạn.', 404);
+        return reply(res, 200, { ...result, deadline: null, transport: 'archive' }, req);
+      }
       const started = performance.now();
       const sourceOperation = path === '/api/create' ? 'create' : path === '/api/join' ? 'join' : 'api';
       const sessionOperation = authenticated ? (writing ? 'action' : 'state') : null;
+      const supportsEndingCache = req.headers['x-game-result-cache'] === '1';
 
       const parsedCond = path === '/api/state' ? parseIfNoneMatch(req.headers['if-none-match'], code, scopeTag, Date.now()) : { tag: null, knownVersion: null, knownRevision: null, lastHeartbeatAt: 0 };
 
       let initial;
-      if (path === '/api/state' && parsedCond.knownVersion !== null && typeof store.readIfChanged === 'function') {
+      if (path === '/api/state' && supportsEndingCache && parsedCond.knownVersion !== null && typeof store.readIfChanged === 'function') {
         initial = await store.readIfChanged({
           code,
           scope,
@@ -259,10 +262,11 @@ function createServerlessHandler({ store: staticStore, getStore } = {}) {
         let result, operation = 'write';
         let endingDeparted = loaded.record?.payload.endingDeparted || [];
         let endingClosed = false;
-        const supportsEndingCache = req.headers['x-game-result-cache'] === '1';
+        const oldProtocol = loaded.record?.payload.completionProtocol === 1;
         const completionProtocol = path === '/api/create'
           ? supportsEndingCache
-          : loaded.record?.payload.completionProtocol === 1 && supportsEndingCache;
+          : oldProtocol && (supportsEndingCache || room?.state?.phase === 'GAME_OVER');
+        const protocolChanged = oldProtocol && !completionProtocol;
         const oldRevision = room?.revision;
         if (room && presenceChanged) manager.changed(room);
         if (path === '/api/create') {
@@ -320,7 +324,7 @@ function createServerlessHandler({ store: staticStore, getStore } = {}) {
           result = { ok: true };
         } else if (path === '/api/state') {
           result = { ...manager.view(room, player), transport: 'poll' };
-          const stateChanged = room.revision !== oldRevision;
+          const stateChanged = room.revision !== oldRevision || protocolChanged;
           const reactionExpiredSinceEtag = !room.state && Boolean(
             room.social?.events?.some(e => now - e.at >= 15000 && e.at + 15000 > parsedCond.lastHeartbeatAt)
           );
@@ -340,8 +344,8 @@ function createServerlessHandler({ store: staticStore, getStore } = {}) {
                 return reply(res, 200, result, req, { ETag: etag });
               }
             }
-            // Fallback for older DBs / TestDatabase without touch_presence:
-            // best-effort single commit; never fail a state read with 503 on CAS conflict.
+            // Older schemas use CAS. Re-read on conflict so a concurrent kick
+            // or completion cannot return the pre-commit projection.
             const onlineMap = {};
             for (const member of room.players) onlineMap[member.id] = member.online;
             const hbPayload = {
@@ -362,8 +366,14 @@ function createServerlessHandler({ store: staticStore, getStore } = {}) {
               source,
               operation: 'write'
             });
-            const newVersion = hbCommitted.committed ? loaded.record.version + 1 : loaded.record.version;
-            return reply(res, 200, result, req, { ETag: makeEtag(room.code, room.revision, newVersion, now, scopeTag) });
+            if (hbCommitted.committed) {
+              return reply(res, 200, result, req, { ETag: makeEtag(room.code, room.revision, loaded.record.version + 1, now, scopeTag) });
+            }
+            if (!hbCommitted.conflict) throw unavailable();
+            if (hbCommitted.record !== undefined && Number.isFinite(hbCommitted.now)) {
+              nextLoaded = { record: hbCommitted.record, now: hbCommitted.now, receipt: null };
+            }
+            continue;
           }
         } else {
           result = { roomCode: room.code, playerId: player.id, token: player.secret, transport: 'poll' };

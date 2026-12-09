@@ -113,7 +113,9 @@ function createMockDb({ delayMs = 2, withNewRpcs = true } = {}) {
 test('serializeRoom strips canonical 25-project catalog and lobby social on active games, and validateSnapshot rehydrates cleanly', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gtd-codec-'));
   const file = path.join(dir, 'rooms.json');
+  const compact = process.env.GAME_COMPACT_SNAPSHOTS;
   try {
+    delete process.env.GAME_COMPACT_SNAPSHOTS;
     const store = new FileRoomStore(file);
     const manager = new RoomManager({ store });
     const { room, player: host } = manager.create('Host');
@@ -126,6 +128,8 @@ test('serializeRoom strips canonical 25-project catalog and lobby social on acti
     const lobbySize = Buffer.byteLength(JSON.stringify(serializeRoom(room)));
     manager.start(room, host);
     assert.equal(room.social, undefined, 'room.social must be cleared once game starts');
+    assert.deepEqual(serializeRoom(room).state.projects, canonicalProjects, 'default writes work with the rollback reader');
+    process.env.GAME_COMPACT_SNAPSHOTS = '1';
 
     const serialized = serializeRoom(room);
     assert.equal('social' in serialized, false);
@@ -156,6 +160,8 @@ test('serializeRoom strips canonical 25-project catalog and lobby social on acti
     const revalidated = validateSnapshot({ version: 1, rooms: [customSer] });
     assert.equal(revalidated[0].state.projects[0].id, 'CUSTOM_1');
   } finally {
+    if (compact === undefined) delete process.env.GAME_COMPACT_SNAPSHOTS;
+    else process.env.GAME_COMPACT_SNAPSHOTS = compact;
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
@@ -306,7 +312,7 @@ test('pure-heartbeat state uses touchPresence, never 503s on fallback CAS confli
 
   // Immediate conditional poll -> 304 Not Modified via readIfChanged
   const condPoll = await fetch(origin + '/api/state?room=' + host.roomCode, {
-    headers: { Authorization: 'Bearer ' + host.token, 'If-None-Match': etag1 }
+    headers: { Authorization: 'Bearer ' + host.token, 'x-game-result-cache': '1', 'If-None-Match': etag1 }
   });
   assert.equal(condPoll.status, 304);
   assert.equal(db.calls.readIfChanged, 1);
@@ -333,7 +339,10 @@ test('pure-heartbeat state uses touchPresence, never 503s on fallback CAS confli
   const originalCommit = fallback.store.commit.bind(fallback.store);
   let forceConflict = false;
   fallback.store.commit = async args => {
-    if (forceConflict) return { conflict: true };
+    if (forceConflict) {
+      forceConflict = false;
+      return { conflict: true };
+    }
     return originalCommit(args);
   };
   const srv2 = http.createServer(createServerlessHandler({ store: fallback.store }));

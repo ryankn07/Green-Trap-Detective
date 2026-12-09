@@ -129,7 +129,7 @@ create or replace function public.game_trial_read_if_changed(
 language plpgsql security definer set search_path = '' as $$
 declare
   bucket bigint := floor(extract(epoch from clock_timestamp()) / 60);
-  now_ms bigint := floor(extract(epoch from clock_timestamp()) * 1000)::bigint;
+  now_ms bigint;
   source_max integer;
   session_max integer;
   count_hits integer;
@@ -176,6 +176,7 @@ begin
     r_found := found;
   end if;
 
+  now_ms := floor(extract(epoch from clock_timestamp()) * 1000)::bigint;
   if r_found
      and known_version is not null
      and r_version = known_version
@@ -256,7 +257,8 @@ begin
       array['presence', player_id],
       to_jsonb(greatest(coalesce((r.payload#>>array['presence', player_id])::bigint, 0), seen_at)),
       true
-    )
+    ),
+    expires_at = greatest(r.expires_at, clock_timestamp() + interval '4 hours')
     where r.code = room_code
       and r.expires_at > clock_timestamp()
       and r.room_phase is distinct from 'GAME_OVER'
