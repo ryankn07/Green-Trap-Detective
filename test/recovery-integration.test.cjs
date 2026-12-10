@@ -267,8 +267,10 @@ test('browser keeps monotonic clock on Vercel-style 304 without X-Server-Time ac
   const reconnect304 = page.waitForResponse(r => isState(r) && r.status() === 304);
   await context.setOffline(false);
   assert.equal((await reconnect304).headers()['x-server-time'], undefined);
-  await page.waitForFunction(() => document.body.dataset.connectionState === 'online');
-  assert.equal(await page.locator('#connection').textContent(), '● Trực tuyến');
+  // The online event restarts polling after the first recovery response.
+  // Wait for the visible status too, not just the connection-state attribute.
+  await page.waitForFunction(() => document.body.dataset.connectionState === 'online'
+    && document.querySelector('#connection')?.textContent === '● Trực tuyến');
   assert.equal(await page.locator('#statement-text').inputValue(), draft);
   const t2 = await page.locator('#phase-progress').evaluate(el => el.value);
   assert.ok(t2 <= t1, `Expected monotonic clock across reconnect (${t2} <= ${t1})`);

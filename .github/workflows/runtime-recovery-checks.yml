@@ -38,8 +38,8 @@ jobs:
       - name: Install locked dependencies
         run: npm ci
 
-      - name: Install browser for required UI checks
-        run: npx playwright install --with-deps chrome
+      - name: Install browsers for required UI checks
+        run: npx playwright install --with-deps chrome webkit firefox
 
       - name: Set up Python for brand pixel verification
         uses: actions/setup-python@v5
@@ -57,11 +57,11 @@ jobs:
       - name: Verify runtime recovery bundle
         run: npm run bundle:check
 
-      - name: Run required browser, SQL and server tests without skips
-        run: npm run test:all
-
       - name: Build static frontend
         run: npm run build:web
+
+      - name: Run required browser, SQL and server tests without skips
+        run: npm run test:all
 
       - name: Smoke-test the HTTP server
         shell: bash
